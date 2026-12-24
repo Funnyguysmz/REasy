@@ -287,6 +287,15 @@ class Scene:
         self.span=dist/3.6
         self.zoom=scale*ratio*self.span/min(h,.77*w)
         self.pivot_x,self.center,self.pivot_z=np.array([0.,1.5,-.8])-d.pivot
+        if self.level==4 and getattr(self,'quarry_fit',True):
+            # Split lens shift and vertical camera travel at the action plane.
+            # The previous fit locked the knife but left the distant skyline sliding.
+            shift=float(np.interp(tick,[41,44,48,52,56,60,64,68,76],[-6,5,29,46,53,62,9,0,0]))
+            up=shift/scale
+            self.dy-=shift*ratio
+            self.center+=up*math.cos(self.pitch)
+            self.pivot_x+=up*math.sin(self.pitch)*math.sin(self.yaw)
+            self.pivot_z-=up*math.sin(self.pitch)*math.cos(self.yaw)
     def draw(self,p,w,h,frame):
         self.refracted=0
         if w<=0 or h<=0:return 0
