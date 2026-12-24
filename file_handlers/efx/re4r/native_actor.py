@@ -67,6 +67,10 @@ class NativeActor:
         self.source=weakref.ref(s.sim) if s.native_fx else lambda:None
         self.frame=StagePasses(self.mesh,pass_file=parsed)
         self.passes=tuple(passes)
+        self.gpu_pass=None
+        if s.native_fx and s.gpu_layers:
+            from .native_gpu import GpuPass
+            self.gpu_pass=GpuPass(s,self.frame,profile,load)
         self.forward=None
         if s.native_fx and s.sim.fx_programs:
             from .native_fx import Forward
@@ -80,6 +84,7 @@ class NativeActor:
         mesh=self.mesh
         w,h=camera.size
         if mesh.size!=camera.size:
+            if self.gpu_pass:self.gpu_pass.resize()
             mesh.resize(camera.size)
             self.frame.resize()
         mesh.camera=camera
@@ -88,10 +93,12 @@ class NativeActor:
         light=Light(tuple(camera.view[:,:3].T@(key/np.linalg.norm(key))),(4.8*s.exposure,)*3,1.,None,(23,32,43))
         self.frame.setup_light(s,camera)
         if s.level:light=self.frame.main_light
+        if self.gpu_pass:self.gpu_pass.select(s,f)
         if self.forward:self.forward.select(s,f)
         shown=[]
         self.frame.drawn(light,lambda tex:shown.append(tex) or [])
         checks=self.forward.draws.readbacks() if self.forward else []
+        if self.gpu_pass:checks.extend(self.gpu_pass.masks.items())
         color,raw,*masks=mesh.device.flush([shown[-1],mesh.depth,*(t for i,t in checks)])
         if mesh.depth_format!=20 or len(color)!=4*w*h:raise ValueError('RE4 深度或颜色格式不符')
         # RE4 uses reversed Z D32_FLOAT_S8X24. Reconstruct pixels per metre.
@@ -100,15 +107,15 @@ class NativeActor:
         iy,ix=np.nonzero(z>0)
         depth=np.zeros((h,w),np.float32)
         depth[iy,ix]=(z[iy,ix]*(camera.far-camera.near)+camera.near)*(focal/(camera.near*camera.far))
-        if s.level or (s.native_fx and self.forward):
+        if s.level or (s.native_fx and (self.forward or self.gpu_pass)):
             rgba=np.frombuffer(color,np.uint8).reshape(h,w,4)
             rgba=(rgba if s.reverse else rgba[:,::-1]).copy()
             rgba[:,:,3]=255
-            if self.forward and self.forward.values.now['re4']>=0:
+            if s.native_fx and (self.forward or self.gpu_pass):
                 s.fx_submitted={i for i,t in checks}
                 s.fx_drawn={i for (i,_),mask in zip(checks,masks) if mask.count(0)<len(mask)}
                 s.fx_fallback=s.fx_submitted-s.fx_drawn
-                s.fx_errors=self.forward.errors
+                s.fx_errors=[error for phase in (self.forward,self.gpu_pass) if phase for error in phase.errors]
             return rgba,depth
         rgba=np.zeros((h,w,4),np.uint8)
         rgba[iy,ix]=np.frombuffer(color,np.uint8).reshape(h,w,4)[iy,ix if s.reverse else w-1-ix]

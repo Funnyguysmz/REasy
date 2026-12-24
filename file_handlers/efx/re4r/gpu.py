@@ -129,12 +129,13 @@ class Layer:
             if len(frames)>256:raise ValueError('单序列超过 256 格')
             a[21,0]=len(frames)
             for j,cell in enumerate(frames):a[26+j]=cell.left,cell.top,cell.right,cell.bottom
-            self.tex=sim.assets.models.texture(u.textures[0].path,decode)
+            self.path=u.textures[0].path
+            self.tex=sim.assets.models.texture(self.path,decode)
             self.normal=np.zeros((1,1,4),np.uint8)
             self.info=f'图集 {len(frames)} 格\n'+l['path']+'\n'+u.textures[0].path
         if not np.isfinite(a).all():raise ValueError('GPU 参数无效')
         with lock:self.adapter=backend().gpu_adapter().decode()
-    def draw(self,g,scene,w,h,packed,scale,frame):
+    def prepare(self,scene,w,h,packed,scale,frame):
         cfg=self.cfg.copy()
         if getattr(scene,'world_view',False) and scene.sim.ground_y is not None and cfg[18,3]>0:
             cfg[25,3]=scene.sim.ground_y
@@ -152,6 +153,9 @@ class Layer:
         states[:,:3]=packed[:,:3]
         if packed.shape[1]>3:states[:,3]=packed[:,3]%int(cfg[21,0])
         states[:,2]/=65535
+        return cfg,states
+    def draw(self,g,scene,w,h,packed,scale,frame):
+        cfg,states=self.prepare(scene,w,h,packed,scale,frame)
         tex,nrm=self.tex,self.normal
         def issue(v=None,ix=None):
             if not g.gpu_layer(cfg.ctypes.data,states.ctypes.data,len(states),self.add,
@@ -173,8 +177,9 @@ def visible(scene,frame):
             and (scene.ribbons or scene.gpu_layers[i].kind not in (1,3))}
 
 def overlay(scene,p,w,h,frame):
-    batches=visible(scene,frame)
-    if not batches or w*h<=0:return 0
+    batches={i:b for i,b in visible(scene,frame).items() if i not in scene.fx_drawn}
+    native=sum(len(b) for i,b in visible(scene,frame).items() if i in scene.fx_drawn)
+    if not batches or w*h<=0:return native
     with lock:
         g=backend()
         for add in (0,1):
@@ -192,4 +197,4 @@ def overlay(scene,p,w,h,frame):
             if add:p.setCompositionMode(QPainter.CompositionMode_Plus)
             p.drawImage(QRectF(0,0,w,h),img)
             p.restore()
-    return sum(map(len,batches.values()))
+    return native+sum(map(len,batches.values()))

@@ -82,7 +82,8 @@ class Canvas(QWidget):
             p.setPen(QColor('#273746' if s.light else '#b2cbd6'))
             if s.gpu_layers:
                 ng=sum(map(len,gpu.visible(s,f).values()))
-                p.drawText(15,23,f'D3D11   /   {f:03} F    GPU {ng}     CPU {n-ng}')
+                api='D3D12 + 11' if s.fx_drawn.intersection(s.gpu_layers) else 'D3D11'
+                p.drawText(15,23,f'{api}   /   {f:03} F    GPU {ng}     CPU {max(0,n-ng)}')
             else:p.drawText(15,23,f'CPU   /   {f:03} F    {n:02} LIVE')
             if s.distortions and s.distort and s.focus is None and not s.points:
                 p.drawText(15,59 if s.models else 42,f'DIST   /   {s.refracted:,} SAMPLES')
@@ -294,7 +295,7 @@ class Panel(QWidget):
         self.level.addItems(['工作灯','清晨 · st40_200','暮色 · st40_200','夜蓝 · st43_300','旧采石场 · st47_101'])
         self.level.setToolTip('读取原版关卡的 HDR 环境和指定分区参数。旧采石场额外加载建筑、聚光灯和反射探针。碰撞地面仍由 Stage 控制。')
         self.native_particles=QCheckBox('原生粒子')
-        self.native_particles.setToolTip('深度开启时支持部分普通混合的 Billboard3D 和 Ribbon。其余层保留现有预览。')
+        self.native_particles.setToolTip('开启深度后使用 RE4 粒子光照、面片和条带着色器。GPU 面片和拖尾复用原版像素着色器。无可见输出时保留兼容预览。')
         self.shadows=QCheckBox('动态阴影')
         self.post=QCheckBox('分区后处理')
         self.shadows.setChecked(True)
