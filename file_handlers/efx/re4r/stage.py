@@ -75,6 +75,7 @@ class Scene:
         self.reverse=bool(getattr(sim.driver,"registered",False))
         self.world_view=False
         self.hit=None
+        self.local_lights=self.reflections=True
         self.level=0
         self.post=self.shadows=True
         self.native_fx=False

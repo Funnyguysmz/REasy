@@ -6,7 +6,7 @@ from file_handlers.mmtr import light_passes as lp
 from file_handlers.mmtr.engine_buffers import Camera
 from .events import original_resource
 
-LEVELS=('1_1','1_3','2_1')
+LEVELS=('1_1','1_3','2_1','1_1')
 
 @lru_cache(3)
 def level(n):
@@ -14,14 +14,14 @@ def level(n):
     from file_handlers.rsz.rsz_file import RszFile
     def scn(key,kind):
         r=RszFile()
-        r.filepath='_chainsaw/light/scene/'+key+'/'+kind+'_'+key+'.scn.20'
+        r.filepath=('_anotherorder/' if n==4 else '_chainsaw/')+'light/scene/'+key+'/'+kind+'_'+key+'.scn.20'
         r.game_version,r.type_registry='RE4',game_type_registry('RE4')
         r.read(original_resource(r.filepath))
         for j,x in enumerate(r.instance_infos):
             name=(r.type_registry.get_type_info(x.type_id) or {}).get('name','')
             yield name,{k:getattr(v,'value',None) for k,v in r.parsed_elements.get(j,{}).items()}
     if not 1<=n<=len(LEVELS):raise ValueError('未知 RE4 关卡光照')
-    key='cp10_chp'+LEVELS[n-1]
+    key=('cp11_chp' if n==4 else 'cp10_chp')+LEVELS[n-1]
     ibl=next(a for name,a in scn(key,'light') if name=='via.render.IBL' and a['Enabled'])
     path=ibl['IBLTextureResource'].strip('\0').lower()+'.143221013'
     b=original_resource(path)
@@ -29,7 +29,7 @@ def level(n):
     offset,pitch,length=struct.unpack_from('<QII',b,40)
     if (fmt,faces,pitch,length)!=(95,1,4*w,w*h) or len(b)<offset+length:raise ValueError('IBL 需要 BC6H 全景')
     # Explicit zone selection. Game triggers / blends are not part of the editor.
-    items=list(scn(('loc43_' if n==3 else 'loc40_')+key,'postprocess'))
+    items=list(scn(('loc47_' if n==4 else 'loc43_' if n==3 else 'loc40_')+key,'postprocess'))
     def params(name):
         i=next(a['_Param'] for kind,a in items if kind=='chainsaw.posteffect.FilterSetting'+name)
         return items[i][1]
@@ -144,6 +144,7 @@ class StagePasses(lp.LightPasses):
             "blend":(0,0,[lp._UNBLENDED]),"heap":[],"size":size,"tables":tables,
             "viewport":(0.,0.,float(w),float(h),0.,1.),"scissor":(0,0,w,h),"targets":[target],"depth":None})
     def setup_light(self,s,camera):
+        self.in_room=s.level==4
         self.active=bool(s.level)
         if not self.active:return
         m=self.scene
@@ -174,10 +175,11 @@ class StagePasses(lp.LightPasses):
         R=np.array([X,np.cross(L,X),L])
         pivot=np.array([s.pivot_x,.85,s.pivot_z])
         shadow=Camera(np.column_stack([R,-R@pivot-[0,0,6]]),(.59*h/w,.59),.05,12.,m.size,orthographic=True)
-        strength=a['Exposure']
+        # Adapt AO's incident exposure to the preview's display-referred units.
+        strength=a['Exposure']*(.01 if self.in_room else 1.)
         avg=sky[3:15].mean((0,1)).astype(float)*strength
         peak=sky[y+2,x].astype(float)*strength
-        self.stats=dict(ibl=path,zone=zone,mean=avg.tolist(),peak=peak.tolist(),sun=L.tolist(),rotation=a['Rotation'],exposure=strength)
+        self.stats=dict(ibl=path,zone=zone,mean=avg.tolist(),peak=peak.tolist(),sun=L.tolist(),rotation=a['Rotation'],exposure=a['Exposure'])
         s.level_info=self.stats
         self.post=s.post
         intensity=np.clip(np.sqrt(avg.mean()),.24,2.2)
@@ -196,12 +198,20 @@ class StagePasses(lp.LightPasses):
         sh=np.einsum('ijc,ijb->bc',sky*np.sin(theta[:,:,None]),basis)
         sh=sh*gain*1.12/max(sh[0].mean(),1e-5)
         self.params=np.array([*np.linalg.inv(vp).ravel(),*sc.ravel(),w,h,1/w,1/h,
-            *eye,s.sim.ground_y if s.sim.ground_y is not None else -1000,*np.clip(hue,.28,2)*gain*.36,gain,
-            rotation,strength*s.exposure,bool(s.shadows),gain*.38,
+            *eye,s.sim.ground_y if not self.in_room and s.sim.ground_y is not None else -1000,*np.clip(hue,.28,2)*gain*.36,gain,
+            rotation,(a["Exposure"] if self.in_room else strength)*s.exposure,bool(s.shadows),gain*.38,
             fo['_StartDistance'],fo['_Density'] if self.post else 0,fo['_MaxOpacity'],fo['_Intensity']*.11,
             b['_Threshold'],b['_OutputRatio'],b['_Dispersion']*h/580,t['_Sharpness'],
             t['_KerareBeginAngle'],t['_KerareEndAngle'],t['_VignettingBrightness'] if t['_Vignetting'] else 0,
             t['_Exposure'],*np.column_stack((sh,[*L,0])).ravel()],np.float32).tobytes()
+        if self.in_room:
+            from .location import Room,room_to_actor
+            if not hasattr(self,'room'):self.room=Room(device)
+            world=room_to_actor(s,0)
+            sun=world[:3,:3].T@L
+            self.room.update(world.T@vp,world[:3,:3].T@(eye-world[:3,3]),sun,gain*.34,s.local_lights,s.reflections,
+                             fo['_Density']*.017 if s.post else 0,world.T@sc if s.shadows else None)
+            self.stats.update(self.room.info)
         if s.shadows:
             m.camera=shadow
             try:
@@ -223,7 +233,10 @@ class StagePasses(lp.LightPasses):
         return self.extra[key]
     def phase_steps(self,number):
         a,b=super().phase_steps(number)
-        if self.active and number==1:a=a+self.extra_steps(False)
+        if self.active and number==1:
+            a=a+self.extra_steps(False)
+            if self.in_room:
+                a.append(self.room.step(self.scene.size,self.phase_targets(1)[0],self.scene.depth,self.shadow))
         return a,b
     def pass_steps(self,index):
         steps=super().pass_steps(index)

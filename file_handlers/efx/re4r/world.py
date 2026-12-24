@@ -35,7 +35,7 @@ def scene_geometry(s,p,w,h,f,project):
     if height is None and solid is None:return
     if w*h>12000000:return
     base=s.depth if s.depth is not None else np.zeros((h,w),np.float32)
-    if height is not None:
+    if height is not None and not (s.level==4 and s.native_mat and s.depth is not None):
         # Intersect camera rays with y = height in the same reciprocal scale as the actor.
         dist=s.span*3.6
         units=s.zoom*min(h,w*.77)/s.span
