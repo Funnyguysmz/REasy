@@ -311,7 +311,7 @@ class TimelineView(QAbstractScrollArea):
         self._set_span(0.0, float("inf"))
 
     def _set_span(self, low: float, high: float) -> None:
-        length = max(self.timeline.length, 1) if self.timeline is not None else 1
+        length = max(self.timeline.length, getattr(self, 're4_motion_frames', 1)) if self.timeline is not None else 1
         width = min(max(high - low, min(8, length)), length)
         low = min(max(low, 0.0), length - width)
         self.span, bar = (low, low + width), self.horizontalScrollBar()
@@ -494,7 +494,11 @@ class TimelineView(QAbstractScrollArea):
         self._scrub(event)
         row = self.row_at(event.position().y())
         if event.button() == Qt.MouseButton.LeftButton and row is not None and row.track is not None:
-            self.state.select([row.track.container])
+            panel = getattr(self, 're4_panel', None)
+            if panel is None:
+                self.state.select([row.track.container])
+            else:
+                panel.track_selected(row.track)
 
     def wheelEvent(self, event) -> None:
         if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -631,8 +635,22 @@ class TimelinePanel(QWidget):
         if self.stale:
             self.rebuild()
 
+    def show_re4_preview(self, preview) -> None:
+        # This panel owns the clock for RE4. Use the tracks that generated the pixels.
+        self.timer.stop()
+        self.stopping.set()
+        self.stale = False
+        self.view.re4_motion_frames = preview.last_frame_count
+        self._built(preview.actions, self.frames.value(), preview)
+
     def rebuild(self) -> None:
+        if getattr(self, 're4_shared', False):
+            return
         self.stale, actions, shown, library = False, self.player.actions(), self.frames.value(), self.state.library
+        driver=getattr(self,'re4_driver',None)
+        self.view.re4_motion_frames=min(driver.last+1,shown) if driver else 1
+        if driver is not None:
+            actions=driver.actions(actions)
         motion = motion_rules(self.state.rules.version) if self.state.staged else None
         self.stopping.set()
         self.stopping = Event()

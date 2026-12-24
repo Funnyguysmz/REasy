@@ -151601,8 +151601,7 @@
    },
    "3474371": {
     "versions": [
-     3474371,
-     3539837
+     3474371
     ],
     "size": 52,
     "fields": [
@@ -151729,6 +151728,159 @@
       "enums": {
        "shadowType": "via.effect.detail.ShadowType"
       }
+     },
+     {
+      "at": 32,
+      "type": "f32x2",
+      "name": "width"
+     },
+     {
+      "at": 40,
+      "type": "f32",
+      "name": "shadowMultiplier"
+     },
+     {
+      "at": 44,
+      "type": "i32",
+      "name": "division"
+     },
+     {
+      "at": 48,
+      "type": "i32",
+      "name": "intervalFrame"
+     }
+    ],
+    "extras": []
+   },
+   "3539837": {
+    "versions": [
+     3539837
+    ],
+    "size": 52,
+    "fields": [
+     {
+      "at": 0,
+      "type": "u32",
+      "bits": [
+       [
+        0,
+        4,
+        "blendTypeParams.blendType"
+       ],
+       [
+        4,
+        1,
+        "blendTypeParams.enableColorRange"
+       ],
+       [
+        5,
+        1,
+        "blendTypeParams.usePhysicalAlphaBlend"
+       ]
+      ],
+      "name": "blendTypeParams.flags",
+      "enums": {
+       "blendTypeParams.blendType": "via.effect.detail.BlendType"
+      }
+     },
+     {
+      "at": 4,
+      "type": "u32",
+      "bits": [
+       [
+        0,
+        3,
+        "shadowType"
+       ],
+       [
+        3,
+        1,
+        "occlusionByParticleShadow"
+       ],
+       [
+        4,
+        28,
+        "unused"
+       ]
+      ],
+      "name": "flags",
+      "enums": {
+       "shadowType": "via.effect.detail.ShadowType"
+      }
+     },
+     {
+      "at": 8,
+      "type": "u32",
+      "name": "blendTypeParams.color.rgba",
+      "bits": [
+       [
+        0,
+        8,
+        "blendTypeParams.color.r"
+       ],
+       [
+        8,
+        8,
+        "blendTypeParams.color.g"
+       ],
+       [
+        16,
+        8,
+        "blendTypeParams.color.b"
+       ],
+       [
+        24,
+        8,
+        "blendTypeParams.color.a"
+       ]
+      ]
+     },
+     {
+      "at": 12,
+      "type": "u32",
+      "name": "blendTypeParams.colorRange.rgba",
+      "bits": [
+       [
+        0,
+        8,
+        "blendTypeParams.colorRange.r"
+       ],
+       [
+        8,
+        8,
+        "blendTypeParams.colorRange.g"
+       ],
+       [
+        16,
+        8,
+        "blendTypeParams.colorRange.b"
+       ],
+       [
+        24,
+        8,
+        "blendTypeParams.colorRange.a"
+       ]
+      ]
+     },
+     {
+      "at": 16,
+      "type": "f32",
+      "name": "blendTypeParams.colorRate"
+     },
+     {
+      "at": 20,
+      "type": "f32",
+      "name": "blendTypeParams.intensity"
+     },
+     {
+      "at": 24,
+      "type": "f32",
+      "name": "blendTypeParams.edgeBlendRange"
+     },
+     {
+      "at": 28,
+      "type": "f32",
+      "name": "blendTypeParams.alphaRate"
      },
      {
       "at": 32,

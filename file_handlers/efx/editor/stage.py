@@ -184,6 +184,12 @@ class StagePanel(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if hasattr(self,'re4'):
+            self._played()
+            return
+        self._init_view()
+
+    def _init_view(self):
         if self.view is None:
             self.motions = CharacterMotions(self.state.library.host, self, own=False)
             self.motions.transport.hide()
@@ -193,7 +199,11 @@ class StagePanel(QWidget):
             self.motions.preview.played.connect(self._cast)
             self.state.cast, self.state.owner_mesh = WeakMethod(self.cast), WeakMethod(self.owner_mesh)
             self.view = self.motions.preview.scene.preview
-            self.rows.insertWidget(1, self.motions, 1)
+            if hasattr(self,'re4'):
+                self.split.insertWidget(0,self.motions)
+                self.split.setSizes([490,680])
+            else:
+                self.rows.insertWidget(1, self.motions, 1)
             self.view.set_scene(origin(self.mark), reset_camera=True)
             self.view.set_edit_tool(self.tool)
             self.view.device_view_changed.connect(self._looked)
@@ -222,8 +232,12 @@ class StagePanel(QWidget):
         owner = None if timeline is None else timeline.owner
         self.trail = None if owner is None or len(self.state.owner) < 2 else np.array(
             [owner(now)[12:15] for now in range(len(shots))], np.float32)
-        self.state.playback.set_end_frame(float(max(len(shots) - 1, 0)))
+        if not hasattr(self,'re4'):
+            self.state.playback.set_end_frame(float(max(len(shots) - 1, 0)))
         self.told = "" if timeline is None else self._report(timeline)
+        if hasattr(self,'re4') and timeline is not None:
+            self.told = f'RE4R   ·   {len(timeline.tracks)} 轨   /   {len(timeline.bindings)} 挂点'
+
         if shots and not self.fitted:
             self.fit()
         if self.view is not None:
@@ -265,6 +279,7 @@ class StagePanel(QWidget):
         return html.escape(text)
 
     def fit(self, *_) -> None:
+        if hasattr(self,'re4'):self.re4.cv.reset()
         timeline, shots = self.state.timeline, self.shots()
         if self.view is None or not shots:
             return
@@ -272,6 +287,8 @@ class StagePanel(QWidget):
         points = [placed(loci[id(track)], final) for shot in shots[::max(1, len(shots) // 30)]
                   for track, final, _points in shot]
         points += [held for shot in shots for _track, _final, held in shot if len(held)]
+        if hasattr(self,'re4') and getattr(timeline,'driver',None):
+            points.append(timeline.driver.world[::5,:,:3,3].reshape(-1,3))
         if points:
             points = np.concatenate(points).astype(np.float64)
             low, high = points.min(axis=0), points.max(axis=0)
@@ -308,6 +325,15 @@ class StagePanel(QWidget):
         if self.state.owner:
             marks.append(LitPoints(np.array([rows[3, :3] for rows in self.state.owner.values()], np.float32), _DOT,
                                    _LIVE, False))
+        driver=getattr(self.state.timeline,'driver',None)
+        if hasattr(self,'re4') and driver:
+            f=min(driver.last,max(0,int(self.state.playback.frame)))
+            xyz=driver.world[f,:,:3,3].astype(np.float32)
+            good=np.flatnonzero(driver.rig.parents>=0)
+            links=np.stack([xyz[good],xyz[driver.rig.parents[good]]],axis=1)
+            marks.append(LitLines(links,1.5,(111,216,250,255),False))
+            if driver.has_weapon:
+                marks.append(LitLines(np.float32([[driver.root[f,:3,3],driver.tips[f]]]),2.,(255,204,108,255),False))
         self.tool.shown = tuple(marks)
         self.view.edit_tool_changed()
 
@@ -338,10 +364,42 @@ class StagePanel(QWidget):
         self.draw()
 
     def _list(self, shown: bool) -> None:
-        self.motions.widget(0).setVisible(shown)
+        if hasattr(self,'re4'):
+            self.open_native()
+        if self.motions is not None:self.motions.widget(0).setVisible(shown)
+
+    def mount_re4(self, panel):
+        from PySide6.QtWidgets import QSplitter
+        self.re4=panel
+        self.split=QSplitter(Qt.Horizontal,self)
+        self.split.addWidget(panel)
+        self.rows.insertWidget(1,self.split,1)
+        self.listing.setText('角色动作')
+        self.listing.setToolTip('打开原生动作列表。搜索本机动作库，选中任一动作驱动当前 EFX。宿主可展开场景视图。')
+        self.owning.setText('宿主')
+        self.mirroring.setText('镜像')
+        self.grounding.setText('地面')
+        self.owning.toggled.connect(lambda *_:self.open_native())
+        self.state.staging.connect(lambda:panel.debounce.start(100))
+
+    def open_native(self):
+        show=self.listing.isChecked() or self.owning.isChecked()
+        if show and self.view is None:
+            self._init_view()
+            self.re4.install_banks(self.motions)
+        if self.motions is not None:
+            self.motions.setVisible(show)
+            if show:
+                self.motions.widget(0).setVisible(self.listing.isChecked())
+                self.motions.widget(1).setVisible(self.owning.isChecked())
+                self.split.setSizes([520 if self.owning.isChecked() else 268,900])
+                self.draw()
+
 
     def _cast(self) -> None:
         self._pose(self.state.playback.frame)
+        if hasattr(self,'re4') and self.motions.preview.sampler is not None:
+            self.re4.clip.setCurrentIndex(0)
         self.state.staging.emit()
 
     def _moment(self, frame: float) -> float:

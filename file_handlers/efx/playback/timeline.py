@@ -146,6 +146,10 @@ def limits(items: dict[str, dict], rules: dict, field: str | None = None, flat: 
     found[SPAWNS] += [("later", name) for name in rules["fluids"]["unbuilt"] if name in items and not flat]
     modular = "modular" in rules and kind in rules["modular"]["types"]
     for rule in rules["limits"]:
+        # The local SM5 renderer evaluates these spatial tests at draw time.
+        if (rules.get("re4_gpu_preview") and kind in ("TypeGpuBillboard", "TypeGpuRibbonFollow", "TypeGpuMesh")
+                and rule["item"] in ("PlaneCollider", "VanishArea3D") and rule["why"] == "motion"):
+            continue
         if "claims" in rule or not {rule["item"], rule.get("with", rule["item"])} <= items.keys() or (
                 rule.get("gpu") and kind is None) or (rule.get("cpu") and kind is not None) or rule.get(
                 "modular", False) != modular or rule.get("moved") and moved:
