@@ -11,7 +11,19 @@ from file_handlers.mmtr.pretransform import SystemProgram
 from utils.hash_util import murmur3_hash_ascii
 
 RULE=motion_rules(5965310)
-DRAW=RULE['draw']
+_compute=RULE['draw']['lighting']['compute']
+_compute=_compute|dict(pack='systems/shader/primitivecslighting.vsdf',program='PreCalculateLighting',
+    zero=_compute['zero']+['ShadowSamplingRotation','AtmosphereParams'],
+    none=_compute['none']+['BlueNoise32','IBLCubemapArrayList2SRV','BSPTree','TetraCoordinate',
+        'DepthBlocker','IndirectProbe','IBLCubemapBVHSRV','CubemapSRV'])
+DRAW=RULE['draw']|{'lighting':RULE['draw']['lighting']|{'compute':_compute}}
+
+def light_args(m,ribbon):
+    from file_handlers.efx.motion.draws import lit_head,lighting
+    rule=DRAW['lighting']
+    mat=struct.pack('<QI',1<<rule['bit'],0)
+    return (lit_head if ribbon else lighting)(m,mat,rule)
+
 PACKS=('systems/shader/primitivevfx.vsdf','systems/shader/primitivevfx_1.vsdf')
 @lru_cache(1)
 def layout():
@@ -45,6 +57,8 @@ def _record(sim,e,i,slots,geometry):
     if layer['bb'].get(prefix+'blendType',0)!=0:return
     settings=opts.get('ShaderSettings',{})
     name='Ribbon' if ribbon else 'Billboard3D'
+    lit=settings.get('enableLighting',False)
+    if lit:name+='Lighting'
     if not settings.get('depthTest',True):name+='DisableTest'
     if layer['blend']:name+='TextureBlend'
     if settings.get('softParticleDist',0)<=0:name+='NoSoft'
@@ -61,17 +75,17 @@ def _record(sim,e,i,slots,geometry):
     if len(header)!=48 or len(constant)!=size:return
     alpha=[e.particles[j].alpha for j in slots]
     if ribbon:
-        instances,indices=geometry
+        instances,indices,lights=geometry
     else:
         words=m.words
         flip=next(test for kind,test in DRAW['flips'] if passes(kind,{},words))
         flags=sum(int(passes(test,{},words))<<j for j,test in enumerate((DRAW['life'],flip,DRAW['mirror'],DRAW['oriented'])))
-        instances,_=m.engine.billboards(slots,alpha,flags,None)
+        instances,lights=m.engine.billboards(slots,alpha,flags,light_args(m,False) if lit else None)
         indices=b''
     if not instances:return
     columns=m.vertices(slots,alpha,e.sequence,ribbon)
     draw=EffectDraw(i,PACKS[int(ribbon)],murmur3_hash_ascii(name),0 if ribbon else 4,instances,bytes(constant),
-        columns,header,(('primTex',entry.path),),b'',b'',None,indices=indices,stride=48 if ribbon else 0,sub=16)
+        columns,header,(('primTex',entry.path),),b'',lights,None,indices=indices,stride=48 if ribbon else 0,sub=16)
     sim.fx_stream[-1].append(draw)
     sim.fx_programs[i]=name
 

@@ -76,10 +76,14 @@ def geometry(e,rule,quad,kind,capture=None):
         scroll=m.keys.index(tr['scroll']) if tr['scroll'] in m.keys else -1
         v,ix,_,drawn,_,_=m.engine.trails(*args,flags,None,scroll,0)
     else:
-        v,ix,_,drawn,_,_=m.engine.ribbons(*args,flags,None,*steps,opts['basing'],0)
+        lit=None
+        if capture is not None and m.constant.items.get('ShaderSettings',{}).get('enableLighting'):
+            from .native_fx import light_args
+            lit=light_args(m,True)
+        v,ix,lights,drawn,_,_=m.engine.ribbons(*args,flags,lit,*steps,opts['basing'],0)
     if not v:return
     if capture is not None and kind in ('TypeRibbonLength','TypeRibbonFollow'):
-        capture.extend([np.frombuffer(drawn,'<u4').tolist(),(v,ix)])
+        capture.extend([np.frombuffer(drawn,'<u4').tolist(),(v,ix,lights)])
     vs=np.frombuffer(v,np.dtype(dict(names=['slot','pos','color','uv'],formats=['<u4','3<f4','4u1','2<f2'],
                                      offsets=[0,4,16,20],itemsize=36)) if trail else VERT)
     ids=np.frombuffer(ix,'<u2')
