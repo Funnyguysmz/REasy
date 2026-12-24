@@ -4,6 +4,7 @@
 
 <p align="center">
   A file editor and modding toolkit for RE Engine games.
+  <br><a href="file_handlers/efx/re4r/README.md"><strong>RE4R EFX Stage preview · Build and usage / 安装与使用</strong></a>
 </p>
 
 <p align="center">
