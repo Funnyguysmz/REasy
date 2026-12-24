@@ -16,7 +16,10 @@ def level(n):
         r=RszFile()
         r.filepath=('_anotherorder/' if n==4 else '_chainsaw/')+'light/scene/'+key+'/'+kind+'_'+key+'.scn.20'
         r.game_version,r.type_registry='RE4',game_type_registry('RE4')
-        r.read(original_resource(r.filepath))
+        raw=original_resource(r.filepath)
+        if not raw:
+            raise ValueError('未找到场景，旧采石场需安装逆命殊途。请检查 RE4R_GAME 和 DLC 资源。' if n==4 else '找不到关卡光照资源，请检查 RE4R_GAME。')
+        r.read(raw)
         for j,x in enumerate(r.instance_infos):
             name=(r.type_registry.get_type_info(x.type_id) or {}).get('name','')
             yield name,{k:getattr(v,'value',None) for k,v in r.parsed_elements.get(j,{}).items()}
@@ -25,6 +28,7 @@ def level(n):
     ibl=next(a for name,a in scn(key,'light') if name=='via.render.IBL' and a['Enabled'])
     path=ibl['IBLTextureResource'].strip('\0').lower()+'.143221013'
     b=original_resource(path)
+    if not b:raise ValueError("未找到关卡环境贴图 "+path)
     w,h,_,faces,mip,fmt=struct.unpack_from('<HHHBBI',b,8)
     offset,pitch,length=struct.unpack_from('<QII',b,40)
     if (fmt,faces,pitch,length)!=(95,1,4*w,w*h) or len(b)<offset+length:raise ValueError('IBL 需要 BC6H 全景')

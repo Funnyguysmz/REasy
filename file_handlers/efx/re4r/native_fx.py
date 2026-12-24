@@ -1,5 +1,6 @@
 """Pack RE4 primitive streams for REasy's D3D12 forward phase."""
 from functools import lru_cache
+from dataclasses import replace
 import struct
 import numpy as np
 from types import SimpleNamespace
@@ -54,7 +55,8 @@ def _record(sim,e,i,slots,geometry):
     if m.unported or m.unbuilt:return
     ribbon=geometry is not None
     prefix='blendTypeParams.' if ribbon else 'blendParam.'
-    if layer['bb'].get(prefix+'blendType',0)!=0:return
+    blend=layer['bb'].get(prefix+'blendType',0)
+    if blend not in (0,1):return
     settings=opts.get('ShaderSettings',{})
     name='Ribbon' if ribbon else 'Billboard3D'
     lit=settings.get('enableLighting',False)
@@ -84,7 +86,8 @@ def _record(sim,e,i,slots,geometry):
         indices=b''
     if not instances:return
     columns=m.vertices(slots,alpha,e.sequence,ribbon)
-    draw=EffectDraw(i,PACKS[int(ribbon)],murmur3_hash_ascii(name),0 if ribbon else 4,instances,bytes(constant),
+    pack=PACKS[int(ribbon)]+(ADDITIVE if blend==1 else '')
+    draw=EffectDraw(i,pack,murmur3_hash_ascii(name),0 if ribbon else 4,instances,bytes(constant),
         columns,header,(('primTex',entry.path),),b'',lights,None,indices=indices,stride=48 if ribbon else 0,sub=16)
     sim.fx_stream[-1].append(draw)
     sim.fx_programs[i]=name
@@ -128,16 +131,41 @@ class MeasuredDraws(EffectDraws):
     def readbacks(self):
         return [(v.track,self.lit.masks[k][0]) for k,v in self._current().items() if self._steps.get(k)]
 
+# Keep the blend permutation in the draw key, never in the file resolver.
+ADDITIVE='#add'
+
+class PrimitivePrograms(SystemPrograms):
+    def document(self,file):
+        return super().document(file.removesuffix(ADDITIVE))
+
+    def graphics(self,target,system):
+        if not system.file or not system.file.endswith(ADDITIVE):
+            return super().graphics(target,system)
+        base=SystemProgram(system.file.removesuffix(ADDITIVE),system.name)
+        program,contracts=super().graphics(target,base)
+        # RE4 emits premultiplied RGB. Preserve destination colour and alpha
+        # for additive sprites, without changing the auxiliary render targets.
+        state=program.blend_state
+        colour,*other=state.render_targets
+        colour=replace(colour,destination_blend_id=2,destination_blend='one',
+                       destination_alpha_blend_id=2,destination_alpha_blend='one')
+        return replace(program,blend_state=replace(state,render_targets=(colour,*other))),contracts
+
 class Forward:
     def __init__(self,s,frame,profile,load):
         self.stream=s.sim.fx_stream
         self.values=SimpleNamespace(now={'re4':-1})
         self.errors=[]
-        self.fx=SceneEffectSource('re4','RE4',list(self.stream),DRAW,lambda p:(p,load(p)) if load(p) else None)
+        def resolve(path):
+            data=load(path.removesuffix(ADDITIVE))
+            return (path,data) if data else None
+        self.fx=SceneEffectSource('re4','RE4',list(self.stream),DRAW,resolve)
         self.gathered,reason=gather_effects((self.fx,),'RE4',{})
         if reason:raise ValueError(reason)
-        self.draws=MeasuredDraws(frame,self.gathered,SystemPrograms(profile,load),self.values,self.errors.append)
+        self.draws=MeasuredDraws(frame,self.gathered,PrimitivePrograms(profile,load),self.values,self.errors.append)
     def select(self,s,f):
         self.values.now['re4']=f if s.native_fx and s.show_effect and s.occlude and not s.points else -1
         self.draws._now=None
-        self.fx.frames[f]=[x for x in self.stream[f] if s.visible(x.track) and (not x.stride or s.ribbons)]
+        self.fx.frames[f]=[x for x in self.stream[f] if s.visible(x.track)
+                           and (not x.stride or s.ribbons)
+                           and (s.physical or not x.stride or not x.pack.endswith(ADDITIVE))]

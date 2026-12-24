@@ -109,7 +109,7 @@ class GpuPass(EffectPhase):
                 dev.write(states,life.tobytes().ljust(16*self.limits[i],b'\0'))
                 self.masks[i]=mask
                 out.append((100+i,jobs))
-            except (RuntimeError,ValueError,KeyError,TypeError) as err:
+            except (RuntimeError,ValueError,KeyError,TypeError,OSError) as err:
                 self.resources[key]=None
                 self.errors.append(f'GPU {i}: {err}'[:280])
         return out
