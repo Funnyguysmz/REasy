@@ -3,7 +3,7 @@ from pathlib import Path
 import math
 from PySide6.QtCore import QTimer,Qt,QSignalBlocker
 from PySide6.QtWidgets import (QDialog,QVBoxLayout,QHBoxLayout,QFormLayout,QTabWidget,QWidget,
-    QPushButton,QLabel,QComboBox,QCheckBox,QDoubleSpinBox,QPlainTextEdit,QFileDialog)
+    QPushButton,QLabel,QComboBox,QCheckBox,QSpinBox,QDoubleSpinBox,QPlainTextEdit,QFileDialog)
 from .screen import PRESETS
 from .location import ROOMS,SKIES,root_for
 
@@ -324,8 +324,50 @@ class Studio(QDialog):
         self.panel.supersample=on
         self.panel.options()
 
+    def load_camera(self):
+        path=QFileDialog.getOpenFileName(self,'载入相机轨道','','Camera list (*.mcamlist.22)')[0]
+        if not path:return
+        from file_handlers.mcamlist import decode_mcamlist
+        try:
+            track=decode_mcamlist(Path(path).read_bytes())
+        except (ValueError,OSError) as exc:
+            self.status.setText('相机未切换 · '+str(exc))
+            return
+        self.set_camera(track)
+
+    def set_camera(self,track):
+        self.panel.camera_track=track
+        with QSignalBlocker(self.cam_frame):
+            self.cam_frame.setMaximum(len(track.frames)-1 if track else -1)
+            self.cam_frame.setValue(-1)
+        self.cam_frame.setEnabled(bool(track))
+        self.status.setText(f'已加载相机 · {len(track.frames)} 帧 · {track.fps} Hz' if track else '已恢复原镜头')
+        self.camera_changed()
+
+    def camera_changed(self,*_):
+        value=self.cam_frame.value()
+        self.panel.camera_frame=None if value<0 else value
+        self.panel.camera_world=self.cam_world.isChecked()
+        self.fx.clear()
+        self.panel.options()
+        self.panel.cv.update()
+
     def optics_page(self):
         f=self.page('镜头')
+        buttons(f,('载入 .mcamlist.22',self.load_camera),('卸载相机轨道',lambda:self.set_camera(None)))
+        self.cam_frame=QSpinBox()
+        track=self.panel.camera_track
+        self.cam_frame.setRange(-1,len(track.frames)-1 if track else -1)
+        self.cam_frame.setSpecialValueText('跟随时间轴')
+        self.cam_frame.setValue(-1 if self.panel.camera_frame is None else self.panel.camera_frame)
+        self.cam_frame.setEnabled(bool(track))
+        self.cam_frame.setToolTip('按 60 Hz 时间轴采样，超出时停留在末帧。手动选帧可独立检查整条轨道。')
+        self.cam_frame.valueChanged.connect(self.camera_changed)
+        f.addRow('相机帧',self.cam_frame)
+        self.cam_world=QCheckBox('有场景时将相机从关卡坐标转换到预览坐标')
+        self.cam_world.setChecked(self.panel.camera_world)
+        self.cam_world.toggled.connect(self.camera_changed)
+        f.addRow(self.cam_world)
         self.ss=QCheckBox('2×2 超采样 · 原生视口小于 140 万像素时有效')
         self.ss.setChecked(self.panel.supersample)
         self.ss.toggled.connect(self.sample)

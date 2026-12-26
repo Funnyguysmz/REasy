@@ -99,7 +99,13 @@ class Canvas(QWidget):
                 count=sum(len(batch) for i,batch in s.sim.meshes[min(max(f,0),s.last)].items() if i in s.models and s.visible(i))
                 if s.focus is not None:count=n
                 p.drawText(15,42,f'MESH  /   {count if s.show_mesh else 0:03}     '+('WIRE' if s.points else 'MDF2' if s.materials else 'CLAY'))
-            p.drawText(15,self.height()-13,f'{s.zoom:.2f}x   {math.degrees(s.yaw)%360:03.0f} deg')
+            if s.camera_track is not None:
+                from .camera_motion import sample_index
+                i=sample_index(s.camera_track,f,s.camera_frame)
+                key=s.camera_track.frames[i]
+                label=f'MCAM   F{i}   /   {s.camera_track.fps} Hz   /   {math.degrees(key.fov_rad):.2f} deg'
+            else:label=f'{s.zoom:.2f}x   {math.degrees(s.yaw)%360:03.0f} deg'
+            p.drawText(15,self.height()-13,label)
         finally:p.end()
     def mousePressEvent(self,event):
         self.setFocus()
@@ -107,7 +113,7 @@ class Canvas(QWidget):
         self.setCursor(Qt.ClosedHandCursor)
     def mouseReleaseEvent(self,e):self.setCursor(Qt.OpenHandCursor)
     def mouseMoveEvent(self,e):
-        if not e.buttons() or not self.scene or not hasattr(self,'start'):return
+        if not e.buttons() or not self.scene or self.scene.camera_track is not None or not hasattr(self,'start'):return
         d=e.position()-self.start
         self.start=e.position()
         s=self.scene
@@ -115,12 +121,12 @@ class Canvas(QWidget):
         else:s.yaw+=d.x()*.009;s.pitch=max(-1.5,min(1.5,s.pitch+d.y()*.009))
         self.update()
     def wheelEvent(self,e):
-        if self.scene:
+        if self.scene and self.scene.camera_track is None:
             self.scene.zoom=min(12,max(.1,self.scene.zoom*1.15**(e.angleDelta().y()/120)))
             self.update()
     def mouseDoubleClickEvent(self,e):self.reset()
     def reset(self):
-        if self.scene:self.scene.reset();self.update()
+        if self.scene and self.scene.camera_track is None:self.scene.reset();self.update()
 class Panel(QWidget):
     def __init__(self,ed):
         super().__init__()
@@ -135,6 +141,9 @@ class Panel(QWidget):
         self.native_room=True
         self.calibrated=True
         self.reference_grade=False
+        self.camera_track=None
+        self.camera_frame=None
+        self.camera_world=True
         self.room_solid=False
         self.offset_xyz=(0.,0.,0.)
         self.angle_offset=0.
@@ -651,6 +660,9 @@ class Panel(QWidget):
         s.native_room=self.native_room
         s.calibrated=self.calibrated
         s.reference_grade=self.reference_grade
+        s.camera_track=self.camera_track
+        s.camera_frame=self.camera_frame
+        s.camera_world=self.camera_world
         s.overrides=self.overrides
         if s.sim.driver:
             s.skinned=self.skin.currentIndex()>0 and s.sim.driver.humanoid

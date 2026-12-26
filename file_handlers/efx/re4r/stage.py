@@ -111,6 +111,10 @@ class Scene:
         self.roll=0.
         self.trace=False
         self.follow_hip=False
+        self.match_camera=False
+        self.camera_track=None
+        self.camera_frame=None
+        self.camera_world=True
         self.show_effect=True
         self.children=self.polygons=self.overlay2d=True
         self.flat=set()
@@ -208,7 +212,7 @@ class Scene:
                     return
     def screen_position(self,w,h,x,y,z):
         dw,dh=self.flat_size
-        s=min(w/dw,h/dh)*self.zoom
+        s=min(w/dw,h/dh)*(self.zoom if self.camera_track is None else 1.)
         return (x-dw/2)*s+w/2+self.dx,(y-dh/2)*s+h/2+self.dy,s,-1e6
     def visible(self,i):
         if not self.children and i in self.sim.parents:return False
@@ -324,6 +328,13 @@ class Scene:
                 self.dx+=dx*ratio*weight
                 self.dy+=dy*ratio*weight
     def draw(self,p,w,h,frame):
+        if self.camera_track is not None and w>0 and h>0:
+            from .camera_motion import camera_view
+            with camera_view(self,frame,w,h):
+                return self._draw_view(p,w,h,frame)
+        return self._draw_view(p,w,h,frame)
+
+    def _draw_view(self,p,w,h,frame):
         self.actor_mask=None
         screen=getattr(self,'screen',None)
         self.capture_mask=bool(screen and screen.enabled)

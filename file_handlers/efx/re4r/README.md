@@ -40,6 +40,28 @@ Choose **场景与着色器** in the Stage toolbar. The controls are local to th
 
 For the GPU mesh sample open `334_00_vanish_0001`, choose motion 1101, enable **从 F0 起播放特效** on the first page and apply. Go to frame 82 and solo tracks 0 and 5 separately. The original motion window otherwise excludes the delayed spawn.
 
+## Read-only camera tracks
+
+Use **场景与着色器 → 镜头 → 载入 .mcamlist.22** to attach a local camera to the current preview. The camera follows the existing 60 Hz Stage timeline at its own sample rate, holding the previous key between samples and the last key at the end. The camera frame control can inspect any key independently, including keys beyond the current effect. Set the control back to **跟随时间轴** to resume tracking. **卸载相机轨道** restores the previous view. Camera choices are preview-only.
+
+With SCN geometry and a motion driver, Stage applies the room placement to the camera by default. Turn off the coordinate conversion for a camera already in Stage space. With no active room the coordinates are interpreted directly in Stage space. The adapter assumes a Y-up camera looking along local negative Z. It does not resolve runtime bindings, transitions or camera banks.
+
+The reader is independent of Stage, Qt and game installation. Supply the unpacked resource bytes from a file or the existing PAK reader.
+
+```python
+from file_handlers.mcamlist import decode_mcamlist
+
+track = decode_mcamlist(data)
+key = track.frames[0]
+print(track.fps, key.frame, key.position, key.rotation_xyzw, key.fov_rad)
+```
+
+Frames are zero-based. Position is XYZ in file coordinates. The last field is the horizontal field of view in radians. The reader accepts the single-motion clst 22 / mcam 12 layout with dense uint16 indices and float32 channels. It raises `McamlistError` on malformed data and its subclass `UnsupportedMcamlistError` on unsupported layouts or encodings. The reader and Stage do not edit or write the source.
+
+For programmatic previews, assign `scene.camera_track = track` on an existing Stage scene. Use `scene.camera_frame = None` for timeline sampling or an integer to pin a camera key. Set `scene.camera_world = False` to bypass room placement. Clear `scene.camera_track` to detach. In the editor use the dialog's `set_camera(track)` or `set_camera(None)` so that the choice survives scene refreshes.
+
+Run `python tools/check_mcamlist.py` for the standalone reader. Run `python tools/check_mcamlist_stage.py` with the Stage dependencies installed for the offscreen projection and UI tests. Both use synthetic inputs.
+
 ## Validation
 
 Use your own extracted files. This command opens each document, renders through Stage and checks untouched EFX bytes. The optional `--studio` exercises the material catalog, room, mask, HLSL compilation and failure recovery. Omit `--quarry` to use a base-game room. Passing multiple files runs a separate editor process per file and checks each exit status. This isolates a Windows shutdown failure observed in the single-process batch checker.
