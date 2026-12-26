@@ -56,7 +56,7 @@ key = track.frames[0]
 print(track.fps, key.frame, key.position, key.rotation_xyzw, key.fov_rad)
 ```
 
-Frames are zero-based. Position is XYZ in file coordinates. The last field is the horizontal field of view in radians. The reader accepts the single-motion clst 22 / mcam 12 layout with dense uint16 indices and float32 channels. It raises `McamlistError` on malformed data and its subclass `UnsupportedMcamlistError` on unsupported layouts or encodings. The reader and Stage do not edit or write the source.
+Frames are zero-based. Position is XYZ in file coordinates. The last field is the horizontal field of view in radians. Stage accepts a single clst 22 / mcam 12 motion with dense uint8 or uint16 indices and float32 channels. See the [RE4 resource APIs](../../../RE4_RESOURCE_API.md) for sparse keys, multi-cut banks, template writing and CLIP checks. It raises `McamlistError` on malformed data and its subclass `UnsupportedMcamlistError` on unsupported layouts or encodings. The reader and Stage do not edit or write the source.
 
 For programmatic previews, assign `scene.camera_track = track` on an existing Stage scene. Use `scene.camera_frame = None` for timeline sampling or an integer to pin a camera key. Set `scene.camera_world = False` to bypass room placement. Clear `scene.camera_track` to detach. In the editor use the dialog's `set_camera(track)` or `set_camera(None)` so that the choice survives scene refreshes.
 
