@@ -13,6 +13,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
     parser.add_argument("--quarry", action="store_true", help="Requires Separate Ways assets")
+    parser.add_argument("--studio", action="store_true", help="Exercise the Stage shader, mask and SCN controls")
     args = parser.parse_args()
     from file_handlers.efx.re4r import available
     if not available():
@@ -30,10 +31,12 @@ def main():
         editor = handler.create_viewer()
         panel = editor.re4_panel
         pair = "grapple_stealthkill_0000" in path.name
+        debris = "334_00_vanish_0001" in path.name
+        panel.free_efx = debris
         panel.skin.setCurrentIndex(2)
         if pair:
             panel.weapon.setCurrentIndex(1)
-        panel.clip.setCurrentIndex(4 if pair else 1)
+        panel.clip.setCurrentIndex(4 if pair or debris else 1)
         if pair:
             panel.reg.setChecked(True)
         panel.native_particles.setChecked(True)
@@ -42,7 +45,7 @@ def main():
         panel.refresh()
         scene = panel.cv.scene
         assert scene and scene.native_mat and scene.native_fx
-        tick = 65 if pair else 17 if scene.gpu_layers else 21
+        tick = 82 if debris else 65 if pair else 17 if scene.gpu_layers else 21
         image = scene.image(min(tick, scene.last), 720, 406)
         assert not image.isNull() and not scene.fx_errors and not scene.sim.fx_failures
         if args.quarry:
@@ -52,8 +55,33 @@ def main():
             assert scene.fx_drawn
         if "knife_parry_0000" in path.name or "334_00_vanish_0002" in path.name:
             assert scene.fx_drawn.intersection(scene.gpu_layers)
+        if debris:
+            assert scene.mesh_submitted == {0, 5}
+        if args.studio:
+            panel.open_studio()
+            studio = panel.studio
+            stats = scene.level_info
+            assert stats["terrain"] == 16 and stats["cutouts"] and not stats["overflow"]
+            studio.tabs.setCurrentIndex(1)
+            assert studio.slot.count() and studio.param.count()
+            studio.tabs.setCurrentIndex(2)
+            studio.preset(3)
+            mask = scene.image(tick, 720, 406)
+            assert not panel.screen.issue and scene.actor_mask.any() and not scene.actor_mask.all()
+            assert image != mask
+            studio.body.setPlainText("return 1.0-rgb;")
+            studio.compile()
+            inverse = scene.image(tick, 720, 406)
+            assert not panel.screen.issue and inverse != image and inverse != mask
+            studio.body.setPlainText("broken shader")
+            studio.compile()
+            assert panel.screen.body == "return 1.0-rgb;" and "保留" in studio.status.text()
+            studio.tabs.setCurrentIndex(4)
+            assert "gbuffer" in studio.diagnostics.toPlainText()
+            studio.close()
+            print(stats["room"], stats["instances"], "instances", stats["terrain"], "terrain layers")
         assert handler.document.write() == raw
-        print(path.name, "native", sorted(scene.fx_drawn), "fallback", sorted(scene.fx_fallback))
+        print(path.name, "native", sorted(scene.fx_drawn), "mesh", sorted(scene.mesh_submitted), "fallback", sorted(scene.fx_fallback))
         editor.close()
         editor.deleteLater()
         app.processEvents()
