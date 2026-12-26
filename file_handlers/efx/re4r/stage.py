@@ -297,6 +297,24 @@ class Scene:
             self.pivot_x+=up*math.sin(self.pitch)*math.sin(self.yaw)
             self.pivot_z-=up*math.sin(self.pitch)*math.cos(self.yaw)
     def draw(self,p,w,h,frame):
+        self.actor_mask=None
+        screen=getattr(self,'screen',None)
+        self.capture_mask=bool(screen and screen.enabled)
+        if not self.capture_mask or w*h<=0 or w*h>12000000:
+            return self._draw_scene(p,w,h,frame)
+        image=QImage(w,h,QImage.Format_RGB32)
+        painter=QPainter(image)
+        try:count=self._draw_scene(painter,w,h,frame)
+        finally:painter.end()
+        try:
+            image=screen.render(self,image,int(frame))
+        except (OSError,ValueError,RuntimeError) as exc:
+            screen.issue='屏幕着色器停用 · '+str(exc)[:260]
+            screen.clear()
+        p.drawImage(0,0,image)
+        return count
+
+    def _draw_scene(self,p,w,h,frame):
         self.refracted=0
         if w<=0 or h<=0:return 0
         tick=max(0,min(self.last,int(frame)))

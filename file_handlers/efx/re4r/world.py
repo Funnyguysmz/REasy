@@ -5,6 +5,7 @@ import numpy as np
 from PySide6.QtGui import QColor,QImage,QPen
 from PySide6.QtCore import QPointF
 from .models import _raster
+from .location import room_code
 
 def panel(z):
     face=np.float32([[-.68,.24,z],[.68,.24,z],[.68,1.58,z],[-.68,1.58,z]])
@@ -35,7 +36,7 @@ def scene_geometry(s,p,w,h,f,project):
     if height is None and solid is None:return
     if w*h>12000000:return
     base=s.depth if s.depth is not None else np.zeros((h,w),np.float32)
-    if height is not None and not (s.level==4 and s.native_mat and s.depth is not None):
+    if height is not None and not (room_code(s) and s.native_mat and s.depth is not None):
         # Intersect camera rays with y = height in the same reciprocal scale as the actor.
         dist=s.span*3.6
         units=s.zoom*min(h,w*.77)/s.span
@@ -47,7 +48,9 @@ def scene_geometry(s,p,w,h,f,project):
             if s.roll:yy=yy*math.cos(s.roll)-(np.arange(w,dtype=np.float32)+.5-w*.5-s.dx)*math.sin(s.roll)
             q=(yy*cp+units*dist*sp)/den
             np.maximum(base,np.where((q>0)&(q<units/.18),q,0),out=base)
-    if solid is not None:
+    visible=getattr(sim,"display_solid",solid)
+    if visible is not None:
+        solid=visible
         if getattr(s,'corners_for',None) is not solid:
             s.corners_for=solid
             s.corners=np.frombuffer(solid.corners(),np.float32).reshape(-1,3)
@@ -68,7 +71,7 @@ def scene_geometry(s,p,w,h,f,project):
                  tex.ctypes.data,1,1,nrm.ctypes.data,1,1,mat.ctypes.data,0)
         p.drawImage(0,0,QImage(pixels.data,w,h,4*w,QImage.Format_ARGB32_Premultiplied))
     if s.occlude:s.depth=base
-    s.hit=contact(sim.driver,f,height,solid)
+    s.hit=contact(sim.driver,f,height,sim.collision_solid)
     if s.hit:
         point,normal=s.hit
         p.save()

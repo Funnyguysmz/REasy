@@ -77,7 +77,7 @@ class Canvas(QWidget):
                 p.drawText(self.rect().adjusted(20,20,-20,-20),Qt.AlignCenter|Qt.TextWordWrap,
                            '绘制失败，可切换快速模式或检查本机资源。'+str(ex)[:300])
                 return
-            self.problem=''
+            self.problem=getattr(getattr(s,'screen',None),'issue','')
             p.setFont(font(12,True,True))
             p.setPen(QColor('#273746' if s.light else '#b2cbd6'))
             if s.gpu_layers:
@@ -125,6 +125,14 @@ class Panel(QWidget):
     def __init__(self,ed):
         super().__init__()
         self.ed=ed
+        from .screen import Filter
+        self.screen=Filter()
+        self.studio=None
+        self.overrides={}
+        self.room_choice='auto'
+        self.room_solid=False
+        self.offset_xyz=(0.,0.,0.)
+        self.angle_offset=0.
         self.tl=ed.workbench.timeline
         self.tl.re4_shared=True
         self.tl.view.re4_panel=self
@@ -293,7 +301,7 @@ class Panel(QWidget):
         row.setContentsMargins(0,0,0,0)
         self.level=QComboBox()
         self.level.addItems(['工作灯','清晨 · st40_200','暮色 · st40_200','夜蓝 · st43_300','旧采石场 · st47_101'])
-        self.level.setToolTip('读取原版关卡的 HDR 环境和指定分区参数。旧采石场额外加载建筑、聚光灯和反射探针。碰撞地面仍由 Stage 控制。')
+        self.level.setToolTip('从本机 PAK 载入关卡几何、光源、反射探针和分区参数。场景与着色器中可单独选择 SCN。')
         self.native_particles=QCheckBox('原生粒子')
         self.native_particles.setToolTip('开启深度后使用 RE4 粒子光照、面片和条带着色器。GPU 面片和拖尾复用原版像素着色器。无可见输出时保留兼容预览。')
         self.shadows=QCheckBox('动态阴影')
@@ -304,7 +312,7 @@ class Panel(QWidget):
         self.reflections=QCheckBox('探针')
         for item in (self.local_lights,self.reflections):item.setChecked(True)
         row.addWidget(self.level)
-        self.level.currentIndexChanged.connect(self.options)
+        self.level.currentIndexChanged.connect(self.room_changed)
         for item in (self.native_particles,self.shadows,self.post,self.local_lights,self.reflections):
             row.addWidget(item)
             item.toggled.connect(self.options)
@@ -312,7 +320,7 @@ class Panel(QWidget):
         self.renderbar.hide()
         layout.addWidget(self.renderbar)
         self.cv=Canvas(self.state)
-        self.skin.currentIndexChanged.connect(self.options)
+        self.skin.currentIndexChanged.connect(self.room_changed)
         self.sun.valueChanged.connect(self.options)
         self.occlude.toggled.connect(self.options)
         self.wall.toggled.connect(self.wall_z.setEnabled)
@@ -321,6 +329,7 @@ class Panel(QWidget):
         self.weapon.currentIndexChanged.connect(self.bind_motion)
         self.reg.toggled.connect(self.bind_motion)
         self.reg.toggled.connect(self.select_registered_model)
+        self.studio_button=button(line,'场景与着色器',self.open_studio)
         button(line,'复位',self.cv.reset)
         layout.addWidget(self.cv,1)
         self.transport=self.stage.transport
@@ -348,6 +357,26 @@ class Panel(QWidget):
         self.tl.frames.setValue(240)
         self.debounce.stop()
         self.refresh()
+    def open_studio(self):
+        if not self.studio:
+            from .studio import Studio
+            self.studio=Studio(self)
+        self.studio.show()
+        self.studio.raise_()
+
+    def room_changed(self,*_):
+        if self.room_solid:self.refresh()
+        else:self.options()
+
+    def room_options(self,level):
+        from .location import SKIES
+        code=SKIES[level] if self.room_choice=='auto' else self.room_choice
+        if not level:code=None
+        offset=list(self.offset_xyz)
+        if code=='st47_101':offset[2]+=.21
+        angle=self.angle_offset+(-.21 if code=='st47_101' else math.pi/2 if code=='st43_300' else 0.)
+        return dict(room_code=code,room_offset=tuple(offset),room_angle=angle)
+
     def install_banks(self,browser):
         from PySide6.QtWidgets import QTreeWidgetItem
         from .weapon_motion import BANKS,choices
@@ -490,7 +519,14 @@ class Panel(QWidget):
             if previous or driver:
                 self.tl.re4_driver=driver
                 self.tl._changed()
-            sim=Preview(self.ed.document,self.ed.handler.assets,self.tl.frames.value(),self.tl.sample.value(),self.tl.player.actions(),arc=self.arc.isChecked(),driver=driver,stage=self.state,bindings=self.bindings,automatic=automatic)
+            triangles=None
+            if self.room_solid and driver and self.skin.currentIndex()==2:
+                from .location import nearby_faces
+                from types import SimpleNamespace
+                level=self.level.currentIndex()
+                triangles=nearby_faces(SimpleNamespace(level=level,sim=SimpleNamespace(driver=driver),
+                                                      **self.room_options(level)))
+            sim=Preview(self.ed.document,self.ed.handler.assets,self.tl.frames.value(),self.tl.sample.value(),self.tl.player.actions(),arc=self.arc.isChecked(),driver=driver,stage=self.state,bindings=self.bindings,automatic=automatic,room_faces=triangles)
             scene=Scene(sim,Path(self.ed.handler.filepath).name)
             if old:scene.backplate=old.backplate
             if old and bool(driver)==bool(old.sim.driver) and sim.arc==old.sim.arc and old.reverse==scene.reverse:
@@ -604,15 +640,19 @@ class Panel(QWidget):
     def options(self,*_):
         s=self.cv.scene
         if not s:return
+        s.screen=self.screen
+        s.overrides=self.overrides
         if s.sim.driver:
             s.skinned=self.skin.currentIndex()>0 and s.sim.driver.humanoid
             s.native_mat=self.skin.currentIndex()==2
             self.renderbar.setVisible(s.native_mat and s.skinned)
             s.native_fx=self.native_particles.isChecked()
             s.level=self.level.currentIndex()
+            for key,value in self.room_options(s.level).items():setattr(s,key,value)
+            s.quarry_fit=s.room_code=='st47_101'
             s.local_lights=self.local_lights.isChecked()
             s.reflections=self.reflections.isChecked()
-            for item in (self.local_lights,self.reflections):item.setVisible(s.level==4)
+            for item in (self.local_lights,self.reflections):item.setVisible(bool(s.room_code))
             s.shadows=self.shadows.isChecked()
             s.post=self.post.isChecked()
             self.shadows.setEnabled(bool(s.level))

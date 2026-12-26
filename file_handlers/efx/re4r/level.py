@@ -5,6 +5,9 @@ import numpy as np
 from file_handlers.mmtr import light_passes as lp
 from file_handlers.mmtr.engine_buffers import Camera
 from .events import original_resource
+from file_handlers.mmtr.material_preview import (SHADER_VISIBILITY, RANGE_CBV, RANGE_SRV,
+    _TRIANGLE_LIST, _RASTERIZER, _NO_DEPTH_STENCIL, _UNBLENDED)
+from file_handlers.mmtr.resident import TEXTURE_2D, RENDER_TARGET, DEPTH_STENCIL
 
 LEVELS=('1_1','1_3','2_1','1_1')
 
@@ -128,9 +131,11 @@ float4 main(float4 pos:SV_Position):SV_Target {
 
 class StagePasses(lp.LightPasses):
     active=False
+    room=None
     def resize(self):
+        if self.room:self.room.steps.clear()
         if hasattr(self,'scratch'):
-            self.device.release([self.scratch,self.shadow])
+            self.device.release([self.scratch,self.shadow,self.actor_depth])
             del self.scratch
         if hasattr(self,'masks'):
             self.device.release([self.prior,*(mask for mask,_ in self.masks.values())])
@@ -138,17 +143,26 @@ class StagePasses(lp.LightPasses):
         super().resize()
     def fullscreen(self,source,reads,target,size,cb=None):
         w,h=size
-        tables=[] if cb is None else [(lp.RANGE_CBV,0,0,1,0,0,((0,cb),))]
-        tables.append((lp.RANGE_SRV,0,0,len(reads),lp.TEXTURE_2D,lp.SHADER_VISIBILITY['pixel'],
+        buffers=cb if isinstance(cb,tuple) else (cb,)
+        tables=[] if cb is None else [(RANGE_CBV,0,0,len(buffers),0,0,tuple(enumerate(buffers)))]
+        tables.append((RANGE_SRV,0,0,len(reads),TEXTURE_2D,SHADER_VISIBILITY['pixel'],
                        tuple((i,*v) for i,v in enumerate(reads))))
         return self.device.scene.draw({
             "vertex_shader":lp._compiled(lp._BEHIND_VERTEX,'vs_5_0'),"pixel_shader":lp._compiled(source,'ps_5_0'),
-            "vertex_buffers":[],"elements":[],"indices":None,"topology":lp._TRIANGLE_LIST,
-            "draw":(3,1,0,0,0),"rasterizer":lp._RASTERIZER,"depth_stencil":lp._NO_DEPTH_STENCIL,
-            "blend":(0,0,[lp._UNBLENDED]),"heap":[],"size":size,"tables":tables,
+            "vertex_buffers":[],"elements":[],"indices":None,"topology":_TRIANGLE_LIST,
+            "draw":(3,1,0,0,0),"rasterizer":_RASTERIZER,"depth_stencil":_NO_DEPTH_STENCIL,
+            "blend":(0,0,[_UNBLENDED]),"heap":[],"size":size,"tables":tables,
             "viewport":(0.,0.,float(w),float(h),0.,1.),"scissor":(0,0,w,h),"targets":[target],"depth":None})
     def setup_light(self,s,camera):
-        self.in_room=s.level==4
+        from .location import room_code
+        code=room_code(s)
+        self.in_room=bool(code)
+        self.capture_mask=getattr(s,'capture_mask',False)
+        s.level_info={}
+        chapter='cp11_chp1_1' if code and code.startswith('st47') else 'cp10_chp'+LEVELS[s.level-1]
+        if self.room and (self.room.code!=code or self.room.chapter!=chapter):
+            self.room.close()
+            self.room=None
         self.active=bool(s.level)
         if not self.active:return
         m=self.scene
@@ -156,14 +170,15 @@ class StagePasses(lp.LightPasses):
         w,h=m.size
         if not hasattr(self,'scratch'):
             self.extra={}
-            self.scratch=device.texture(self.phase_targets(1)[0][0],m.size,0)
-            self.shadow=device.texture(m.depth_resource_format,m.size,0)
+            self.scratch=device.texture(self.phase_targets(1)[0][0],m.size,RENDER_TARGET)
+            self.shadow=device.texture(m.depth_resource_format,m.size,DEPTH_STENCIL)
+            self.actor_depth=device.texture(m.depth_resource_format,m.size,0)
         if not hasattr(self,'skies'):self.skies={}
         path,a,sz,data,t,b,fo,zone=level(s.level)
         if s.level not in self.skies:
             if sz!=(4096,2048):raise ValueError('IBL 分辨率不匹配')
             tex=device.texture(95,sz,0,data)
-            probe=device.texture(2,(64,32),lp.RENDER_TARGET)
+            probe=device.texture(2,(64,32),RENDER_TARGET)
             device.pending.append(self.fullscreen(PROBE,[(95,tex)],(2,probe),(64,32)))
             sky=np.frombuffer(device.flush([probe])[0],np.float32).reshape(32,64,4)[:,:,:3]
             device.release([probe])
@@ -180,7 +195,7 @@ class StagePasses(lp.LightPasses):
         pivot=np.array([s.pivot_x,.85,s.pivot_z])
         shadow=Camera(np.column_stack([R,-R@pivot-[0,0,6]]),(.59*h/w,.59),.05,12.,m.size,orthographic=True)
         # Adapt AO's incident exposure to the preview's display-referred units.
-        strength=a['Exposure']*(.01 if self.in_room else 1.)
+        strength=a['Exposure']*(.01 if s.level==4 else 1.)
         avg=sky[3:15].mean((0,1)).astype(float)*strength
         peak=sky[y+2,x].astype(float)*strength
         self.stats=dict(ibl=path,zone=zone,mean=avg.tolist(),peak=peak.tolist(),sun=L.tolist(),rotation=a['Rotation'],exposure=a['Exposure'])
@@ -210,7 +225,7 @@ class StagePasses(lp.LightPasses):
             t['_Exposure'],*np.column_stack((sh,[*L,0])).ravel()],np.float32).tobytes()
         if self.in_room:
             from .location import Room,room_to_actor
-            if not hasattr(self,'room'):self.room=Room(device)
+            if self.room is None:self.room=Room(device,code,chapter)
             world=room_to_actor(s,0)
             sun=world[:3,:3].T@L
             self.room.update(world.T@vp,world[:3,:3].T@(eye-world[:3,3]),sun,gain*.34,s.local_lights,s.reflections,
@@ -222,6 +237,9 @@ class StagePasses(lp.LightPasses):
                 m.begin()
                 device.pending.extend(m.gbuffer())
                 device.pending.append(device.copy(self.shadow,m.depth))
+                if self.room:
+                    form=self.phase_targets(1)[0][0]
+                    device.pending.append(self.room.step(m.size,(form,self.scratch),self.shadow,caster=True))
                 m.finish()
             finally:m.camera=camera
 
@@ -239,7 +257,11 @@ class StagePasses(lp.LightPasses):
         a,b=super().phase_steps(number)
         if self.active and number==1:
             a=a+self.extra_steps(False)
+            if self.capture_mask:
+                a.append(self.device.copy(self.actor_depth,self.scene.depth))
             if self.in_room:
+                form,tex=self.phase_targets(1)[0]
+                a.extend([self.device.copy(self.scratch,tex),self.room.actor(self,form,tex)])
                 a.append(self.room.step(self.scene.size,self.phase_targets(1)[0],self.scene.depth,self.shadow))
         return a,b
     def pass_steps(self,index):

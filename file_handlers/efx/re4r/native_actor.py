@@ -30,6 +30,9 @@ class NativeActor:
     def __init__(self,assets,d,f,camera,s):
         self.key=(d.weapon_id,d.has_weapon,bool(d.target))
         self.models=[]
+        self.parameters={}
+        self.overrides=getattr(s,'overrides',{})
+
         profile=mmtr_profile_for_game('RE4')
         catalog=light_pass_catalog_for(profile)
         if catalog is None:raise ValueError('未安装 RE4 LightPass 221007879')
@@ -54,7 +57,12 @@ class NativeActor:
                 surf=surface_profile(part.mat,md.file_version)
                 name=surf.mmtr_path
                 if name not in masters:masters[name]=parse_drawn_master(load(name),'RE4',name)
-                draw.append(MeshPart(masters[name],preview_material(surf),buffers[sub.buffer_index],SubmeshRange.from_submesh(sub)))
+                slot=(code,part.name)
+                self.parameters[slot]=(name,{q.name:tuple(q.values) for q in surf.parameters
+                                             if 1<=len(q.values)<=4})
+                overrides=self.overrides
+                material=preview_material(surf,parameters=lambda slot=slot:overrides.get(slot,{}))
+                draw.append(MeshPart(masters[name],material,buffers[sub.buffer_index],SubmeshRange.from_submesh(sub)))
             if not draw:continue
             model.remap=m.bone_remap_indices
             self.models.append(model)
@@ -99,10 +107,16 @@ class NativeActor:
         self.frame.drawn(light,lambda tex:shown.append(tex) or [])
         checks=self.forward.draws.readbacks() if self.forward else []
         if self.gpu_pass:checks.extend(self.gpu_pass.masks.items())
-        color,raw,*masks=mesh.device.flush([shown[-1],mesh.depth,*(t for i,t in checks)])
+        capture=self.frame.active and self.frame.capture_mask
+        color,raw,*masks=mesh.device.flush([shown[-1],mesh.depth,*(t for i,t in checks),
+                                          *([self.frame.actor_depth] if capture else [])])
         if mesh.depth_format!=20 or len(color)!=4*w*h:raise ValueError('RE4 深度或颜色格式不符')
         # RE4 uses reversed Z D32_FLOAT_S8X24. Reconstruct pixels per metre.
         z=np.frombuffer(raw,np.float32,w*h).reshape(h,w)
+        if capture:
+            prior=np.frombuffer(masks.pop(),np.float32,w*h).reshape(h,w)
+            mask=(prior>0)&(prior>=z-1e-6)
+            s.actor_mask=mask if s.reverse else mask[:,::-1]
         if not s.reverse:z=z[:,::-1]
         iy,ix=np.nonzero(z>0)
         depth=np.zeros((h,w),np.float32)
@@ -131,7 +145,11 @@ def draw_native(s,p,w,h,f,angles):
         camera=replace(camera,size=(k*w,k*h))
     a=getattr(assets,'native_actor',None)
     try:
-        if a is None or (s.native_fx and a.source() is not s.sim) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
+        if a is None or (s.native_fx and a.source() is not s.sim) or a.overrides is not getattr(s,'overrides',a.overrides) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
+            if a is not None:
+                a.frame.close()
+                a.mesh.close()
+                assets.native_actor=None
             assets.native_actor=a=NativeActor(assets,d,f,camera,s)
         rgba,z=a.render(camera,d,f,focal,s)
     except PartError as ex:

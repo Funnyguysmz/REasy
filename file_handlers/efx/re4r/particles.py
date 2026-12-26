@@ -138,7 +138,7 @@ class Assets:
             u=UvsFile()
             if u.read(raw,7):return u
 class Preview(EventGraph,Timeline):
-    def __init__(self,doc,assets,frames=180,seed=0,actions=None,arc=False,driver=None,*,stage=None,bindings=None,automatic=False):
+    def __init__(self,doc,assets,frames=180,seed=0,actions=None,arc=False,driver=None,*,stage=None,bindings=None,automatic=False,room_faces=None):
         self.ground_y=stage.world if stage else None
         from .world import combine
         self.collision_solid=combine(stage.solid,getattr(stage,'re4_wall',None)) if stage else None
@@ -172,6 +172,16 @@ class Preview(EventGraph,Timeline):
         effect=prepare(doc.effect,self.originals)
         from ..editor.owner import OwnerPath
         from .weapon_motion import joint_of
+        self.display_solid=self.collision_solid
+        self.room_count=0
+        if room_faces is not None:
+            import fastparticles
+            self.room_count=len(room_faces)//6
+            if self.collision_solid is not None:
+                existing=np.frombuffer(self.collision_solid.corners(),np.float32).reshape(-1,3)
+                room_faces=np.vstack((existing,room_faces))
+            self.collision_solid=fastparticles.Solid(room_faces)
+            self.ground_y=None
         owner=OwnerPath(stage.owner) if stage and stage.owner else None
         cast=driver.joints if driver else stage.cast()(frames) if stage and stage.cast and stage.cast() else None
         self.bindings={}
