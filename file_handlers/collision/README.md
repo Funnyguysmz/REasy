@@ -1,27 +1,44 @@
-# Read-only RE4 collision boxes
+# RE4 collision resources
 
-`extract_obbs` returns an immutable tuple of oriented boxes in file order. It accepts an unpacked byte buffer and has no GUI or game dependencies.
+## Read MCOL geometry
+
+Use `read_mcol(data, version=20021)` with unpacked bytes. It returns immutable values in the file coordinate system. No GUI, game process or NumPy installation is required by this reader.
 
 ```python
-from file_handlers.collision import extract_obbs
+from file_handlers.collision import read_mcol, UnsupportedCollisionError, CollisionError
 
-boxes = extract_obbs(data, version=20021)  # MCOL
-for box in boxes:
-    x_axis, y_axis, z_axis = box.axes
-    center = box.center
-    half_extents = box.half_extents
-    lower, upper = box.aabb()
+try:
+    geometry = read_mcol(data, version=20021)
+except UnsupportedCollisionError:
+    status = "unsupported"
+except CollisionError:
+    status = "invalid"
+else:
+    status = "empty" if geometry.empty else "decoded"
+    for issue in geometry.face_bounds_mismatches:
+        print(issue.face, issue.overrun)
 ```
 
-Each vector is an XYZ tuple. The three axis vectors are **rows**. A point on the box is the center plus a linear combination of those rows, with coefficients bounded by the corresponding half lengths. The caller supplies any object placement or world transform. The returned AABB uses the same coordinate space as the resource.
+Only recognized header-only containers produce an empty result. Unknown layouts raise `UnsupportedCollisionError` (a subclass of `CollisionError`). Malformed records, including invalid primitive ranges, indices, non-finite coordinates and negative radii, raise `CollisionError`. Unsupported input is never replaced with a box or a partial mesh.
 
-## Supported subset
+| Field | Geometry in resource coordinates |
+| --- | --- |
+| `mesh.vertices`, `mesh.triangles` | XYZ vertices and zero-based index triples. Unused vertices are retained. |
+| `spheres` | Center and radius from 32-byte records. |
+| `capsules` | Segment endpoints at hemisphere centers and a radius from 64-byte records. Coincident endpoints are possible. |
+| `obbs` | Orthogonal positive-volume boxes. Axes are rows. |
+| `planar_boxes` | One zero half-extent. Use `corners()` for the four corners. No volume or sidedness is assumed. |
+| `affine_boxes` | Independent unit rows with shear. Preserve the rows when reconstructing corners. |
+| `points` | Collapsed spheres or capsules, including original primitive kind and index. |
+| `stored_bounds` | Optional resource bounds for broad-phase filtering only. |
+| `face_bounds_mismatches` | Face ID and largest distance beyond its own BVHM leaf along any coordinate axis, in file units. |
 
-- `.mcol.20021` with the supported MCOL container and BVHM section layout. Only its contiguous 96-byte box records are returned, even when the resource also has triangles or other primitive types.
-- `.rmesh.24013` with the 362-byte, single-box RBM layout. Pass `version=24013` for this format. The reader checks the box against the stored bounds, including for tilted axes.
+For any box, a corner is the center plus the sum of three signed axes scaled by their corresponding half-extents. Primitive bounds are checked against their own leaves. The reader indexes leaves by ID and does not traverse the game's tree. Edited triangles may extend beyond old leaf bounds. Such triangles remain available with diagnostics. Build a fresh spatial index from the current vertices for offline queries. An AABB overlap alone never establishes contact. Apply scene transforms separately. Filters, materials, activation and gameplay responses remain outside this API.
 
-When the extension is available, pass its numeric suffix as `version`. The known headers do not independently establish the extension number. Omitting the keyword selects by signature and structural checks alone. A mismatched suffix or unsupported layout raises `UnsupportedCollisionError`, a subclass of `CollisionError`. Malformed ranges, non-finite coordinates, non-orthonormal axes, non-positive half lengths and inconsistent bounds raise `CollisionError`. No partial result is returned.
+## Narrow readers and RMESH
 
-The extractor does not traverse the BVH, reconstruct a triangle mesh, decode filter or material semantics, validate every unrelated field, or write either resource.
+`extract_triangles(data, version=20021)` and `extract_obbs(data, version=20021)` retain their legacy MCOL subset. They do not enumerate other primitives. Use `read_mcol` to assess resource coverage. The strict box reader rejects flat and non-orthogonal records.
 
-Run `python tools/check_collision_obbs.py` from the repository root for synthetic tests.
+`extract_obbs(data, version=24013)` also supports the compact single-box RBM layout. `replace_single_obb(data, box, version=24013)` returns a new buffer after recomputing the bounds and rereading the box. Neither operation writes a file. The suffix version cannot be inferred from the signature alone.
+
+Run `python tools/check_mcol.py`, `python tools/check_collision_obbs.py` and `python tools/check_collision_geometry.py` from the repository root for synthetic tests.
