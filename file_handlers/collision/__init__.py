@@ -1,4 +1,4 @@
-"""Read oriented boxes from selected RE4 BVHM layouts. No mesh or BVH decoding."""
+"""RE4 BVHM geometry access. The tree, filters and material semantics stay opaque."""
 from dataclasses import dataclass
 import math
 import struct
@@ -32,6 +32,14 @@ class OrientedBox:
         return lower, upper
 
 
+@dataclass(frozen=True, slots=True)
+class TriangleMesh:
+    """Indexed geometry in resource coordinates. Unreferenced vertices are preserved."""
+
+    vertices: tuple[Vec3, ...]
+    triangles: tuple[tuple[int, int, int], ...]
+
+
 def _mcol(data):
     # MCOL wraps a BVHM payload followed by a second table. Its size word
     # describes the payload, not a file version. All BVHM offsets are relative.
@@ -46,18 +54,24 @@ def _mcol(data):
     if body[:4] != b"BVHM":
         raise UnsupportedCollisionError("Expected MCOL BVHM section")
     vertices, faces, a, sections, b, primitives, count, c, tree_bytes = struct.unpack_from("<9I", body, 4)
-    if a or b or c or sections != groups or not count:
+    if a or b or c or sections != groups or not (count or faces):
         raise UnsupportedCollisionError("Unsupported BVHM primitive table")
     tree, points, triangles, unused, end, blocks, shapes, start, reserved = struct.unpack_from("<9Q", body, 40)
     if tree != 144 or unused or reserved or blocks != shapes:
         raise UnsupportedCollisionError("Unsupported MCOL section layout")
-    if (points != tree + tree_bytes or triangles != points + vertices * 16 or
-            blocks != triangles + faces * 68 or start != shapes + primitives * 64):
+    # Some meshes retain unused, zero-filled capacity after the vertex array.
+    vertex_end = points + vertices * 16
+    face_end = triangles + faces * 68
+    if (points != tree + tree_bytes or triangles < vertex_end or (triangles - vertex_end) % 16 or
+            blocks != (face_end + 15) & ~15 or start != shapes + primitives * 64 or
+            (faces and not vertices) or (not vertices and triangles != points)):
         raise UnsupportedCollisionError("Unexpected MCOL section offsets or strides")
     if start % 16 or end != start + count * 96 or end > size:
         raise CollisionError("Invalid MCOL oriented box range")
     if size - end < groups * 16 or len(data) - tail != size - end:
         raise CollisionError("Inconsistent MCOL trailing table lengths")
+    if any(body[vertex_end:triangles]) or any(body[face_end:blocks]):
+        raise UnsupportedCollisionError("Unrecognized data in MCOL array padding")
     return body, start, count, 112
 
 
@@ -102,13 +116,7 @@ def _box(body, offset, index):
     return OrientedBox(axes, center, half)
 
 
-def extract_obbs(data: bytes, *, version: int | None = None) -> tuple[OrientedBox, ...]:
-    """Extract only the oriented boxes in file order, without applying scene transforms.
-
-    Supply the extension number (20021 for MCOL or 24013 for RMESH) when
-    known. Without it, only structural compatibility can be determined.
-    Other primitives, collision filters, names and tree semantics are not read.
-    """
+def _view(data, version):
     if not isinstance(data, (bytes, bytearray, memoryview)):
         raise TypeError("Expected a binary collision resource")
     view = memoryview(data)
@@ -123,12 +131,28 @@ def extract_obbs(data: bytes, *, version: int | None = None) -> tuple[OrientedBo
     expected = 20021 if tag == b"MCOL" else 24013
     if version is not None and (not isinstance(version, int) or version != expected):
         raise UnsupportedCollisionError(f"Expected extension version {expected}")
-    body, start, count, bounds = _mcol(view) if tag == b"MCOL" else _rmesh(view)
+    return view, tag
+
+
+def _bounds(body, bounds):
     # The fourth components of the AABB contain flags, not coordinate values.
     lo = struct.unpack_from("<3f", body, bounds)
     hi = struct.unpack_from("<3f", body, bounds + 16)
     if not all(map(math.isfinite, lo + hi)) or any(a > b for a, b in zip(lo, hi)):
         raise CollisionError("Invalid BVHM bounds")
+    return lo, hi
+
+
+def extract_obbs(data: bytes, *, version: int | None = None) -> tuple[OrientedBox, ...]:
+    """Extract only the oriented boxes in file order, without applying scene transforms.
+
+    Supply the extension number (20021 for MCOL or 24013 for RMESH) when
+    known. Without it, only structural compatibility can be determined.
+    Other primitives, collision filters, names and tree semantics are not read.
+    """
+    view, tag = _view(data, version)
+    body, start, count, bounds = _mcol(view) if tag == b"MCOL" else _rmesh(view)
+    lo, hi = _bounds(body, bounds)
     result = []
     for i in range(count):
         box = _box(body, start + i * 96, i)
@@ -141,3 +165,52 @@ def extract_obbs(data: bytes, *, version: int | None = None) -> tuple[OrientedBo
                 raise CollisionError("Single RBM box disagrees with BVHM bounds")
         result.append(box)
     return tuple(result)
+
+
+def extract_triangles(data: bytes, *, version: int) -> TriangleMesh:
+    """Return indexed faces from MCOL 20021. Never interpret flags or modify the BVH."""
+    view, tag = _view(data, version)
+    if tag != b"MCOL" or version != 20021:
+        raise UnsupportedCollisionError("Expected MCOL 20021")
+    body, _, _, bounds = _mcol(view)
+    lo, hi = _bounds(body, bounds)
+    nv, nf = struct.unpack_from("<II", body, 4)
+    v, t = struct.unpack_from("<QQ", body, 48)
+    vertices = tuple(struct.iter_unpack("<3f4x", body[v:v + nv * 16]))
+    if not all(math.isfinite(x) for point in vertices for x in point):
+        raise CollisionError("Non-finite MCOL vertex")
+    triangles = tuple(struct.iter_unpack("<44x3I12x", body[t:t + nf * 68]))
+    # Only referenced vertices must be inside the active bounds.
+    for index in {i for face in triangles for i in face}:
+        if index >= nv:
+            raise CollisionError("Invalid MCOL vertex index")
+        if any(x < a - 1e-4 or x > b + 1e-4 for x, a, b in zip(vertices[index], lo, hi)):
+            raise CollisionError("Referenced MCOL vertex outside BVHM bounds")
+    return TriangleMesh(vertices, triangles)
+
+
+def replace_single_obb(data: bytes, box: OrientedBox, *, version: int) -> bytes:
+    """Replace the only box in a compact RBM 24013 template, preserving unrelated bytes."""
+    if version != 24013:
+        raise UnsupportedCollisionError("Expected RMESH 24013")
+    original, = extract_obbs(data, version=version)
+    if not isinstance(box, OrientedBox):
+        raise TypeError("Expected an OrientedBox")
+    if len(box.axes) != 3 or any(len(v) != 3 for v in (*box.axes, box.center, box.half_extents)):
+        raise CollisionError("Expected three XYZ axes, a center and half extents")
+    source = bytes(data)
+    out = bytearray(source)
+    try:
+        for i, vector in enumerate((*box.axes, box.center, box.half_extents)):
+            struct.pack_into("<3f", out, 192 + i * 16, *vector)
+        # Compute bounds from the serialized single-precision values.
+        packed = _box(out, 176, 0)
+        if packed == original:
+            return source
+        for offset, point in zip((144, 160), packed.aabb()):
+            struct.pack_into("<3f", out, offset, *point)
+    except (struct.error, OverflowError) as exc:
+        raise CollisionError("Unrepresentable RBM coordinates") from exc
+    if extract_obbs(out, version=version) != (packed,):
+        raise CollisionError("RBM failed readback")
+    return bytes(out)
