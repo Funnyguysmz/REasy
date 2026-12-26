@@ -82,7 +82,7 @@ class Canvas(QWidget):
             p.setPen(QColor('#273746' if s.light else '#b2cbd6'))
             if s.gpu_layers:
                 ng=sum(map(len,gpu.visible(s,f).values()))
-                api='D3D12 + 11' if s.fx_drawn.intersection(s.gpu_layers) else 'D3D11'
+                api='D3D12 MMTR' if s.mesh_submitted else 'D3D12 + 11' if s.fx_drawn.intersection(s.gpu_layers) else 'D3D11'
                 p.drawText(15,23,f'{api}   /   {f:03} F    GPU {ng}     CPU {max(0,n-ng)}')
             else:p.drawText(15,23,f'CPU   /   {f:03} F    {n:02} LIVE')
             if s.distortions and s.distort and s.focus is None and not s.points:
@@ -130,6 +130,8 @@ class Panel(QWidget):
         self.studio=None
         self.overrides={}
         self.room_choice='auto'
+        self.free_efx=False
+        self.supersample=False
         self.room_solid=False
         self.offset_xyz=(0.,0.,0.)
         self.angle_offset=0.
@@ -303,7 +305,7 @@ class Panel(QWidget):
         self.level.addItems(['工作灯','清晨 · st40_200','暮色 · st40_200','夜蓝 · st43_300','旧采石场 · st47_101'])
         self.level.setToolTip('从本机 PAK 载入关卡几何、光源、反射探针和分区参数。场景与着色器中可单独选择 SCN。')
         self.native_particles=QCheckBox('原生粒子')
-        self.native_particles.setToolTip('开启深度后使用 RE4 粒子光照、面片和条带着色器。GPU 面片和拖尾复用原版像素着色器。无可见输出时保留兼容预览。')
+        self.native_particles.setToolTip('开启深度后使用 RE4 粒子光照、面片和条带着色器。GPU 面片和拖尾复用原版像素着色器，支持的单材质 GPU 网格走原生 MMTR。')
         self.shadows=QCheckBox('动态阴影')
         self.post=QCheckBox('分区后处理')
         self.shadows.setChecked(True)
@@ -369,12 +371,12 @@ class Panel(QWidget):
         else:self.options()
 
     def room_options(self,level):
-        from .location import SKIES
+        from .location import SKIES,default_angle
         code=SKIES[level] if self.room_choice=='auto' else self.room_choice
         if not level:code=None
         offset=list(self.offset_xyz)
         if code=='st47_101':offset[2]+=.21
-        angle=self.angle_offset+(-.21 if code=='st47_101' else math.pi/2 if code=='st43_300' else 0.)
+        angle=self.angle_offset+default_angle(code)
         return dict(room_code=code,room_offset=tuple(offset),room_angle=angle)
 
     def install_banks(self,browser):
@@ -513,6 +515,7 @@ class Panel(QWidget):
                 driver=Driver(code,self.offset.value(),self.correct.isChecked(),anchor,self.bank or BANK,
                               OwnerPath(self.state.owner) if self.state.owner else None,
                               weapon_id=self.weapon.currentData(),registered=self.reg.isChecked())
+                if self.free_efx:driver.first,driver.stop=0,driver.last+1
                 if self.tl.frames.value()<driver.last+1:
                     with QSignalBlocker(self.tl.frames):self.tl.frames.setValue(driver.last+1)
             previous=getattr(self.tl,'re4_driver',None)
@@ -641,6 +644,7 @@ class Panel(QWidget):
         s=self.cv.scene
         if not s:return
         s.screen=self.screen
+        s.supersample=self.supersample
         s.overrides=self.overrides
         if s.sim.driver:
             s.skinned=self.skin.currentIndex()>0 and s.sim.driver.humanoid

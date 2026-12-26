@@ -177,8 +177,9 @@ def visible(scene,frame):
             and (scene.ribbons or scene.gpu_layers[i].kind not in (1,3))}
 
 def overlay(scene,p,w,h,frame):
-    batches={i:b for i,b in visible(scene,frame).items() if i not in scene.fx_drawn}
-    native=sum(len(b) for i,b in visible(scene,frame).items() if i in scene.fx_drawn)
+    submitted=scene.fx_drawn|getattr(scene,'mesh_submitted',set())
+    batches={i:b for i,b in visible(scene,frame).items() if i not in submitted}
+    native=sum(len(b) for i,b in visible(scene,frame).items() if i in submitted)
     if not batches or w*h<=0:return native
     with lock:
         g=backend()

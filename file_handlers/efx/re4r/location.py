@@ -10,10 +10,13 @@ from .events import original_resource
 # selected sky's chapter and a median prop origin until positioned by hand.
 ROOMS={
     'st40_200': ('cp10_chp1_1',(-5.,-.1,0.)),
-    'st43_300': ('cp10_chp2_1',(50.,2.75,-61.)),
+    'st43_300': ('cp10_chp2_1',(47.,2.71,-62.)),
     'st47_101': ('cp11_chp1_1',None),
 }
 SKIES=(None,'st40_200','st40_200','st43_300','st47_101')
+
+def default_angle(code):
+    return {'st40_200':math.radians(26),'st43_300':math.pi/3,'st47_101':-.21}.get(code,0.)
 
 def room_code(s):
     if not s.level:return None
@@ -127,7 +130,7 @@ def room_to_actor(s,f):
             point=np.median(origins,axis=0)
         spawn[:3,3]=point
     rot=spawn[:3,:3]
-    yaw=getattr(s,'room_angle',-.21 if code=='st47_101' else math.pi/2 if code=='st43_300' else 0.)
+    yaw=getattr(s,'room_angle',default_angle(code))
     c,b=math.cos(yaw),math.sin(yaw)
     rot=rot@np.array([[c,0,b],[0,1,0],[-b,0,c]])
     origin=spawn[:3,3].copy()+np.asarray(getattr(s,'room_offset',(0,0,.21 if code=='st47_101' else 0.)))
@@ -147,29 +150,72 @@ from file_handlers.mmtr.light_passes import _compiled
 from file_handlers.mmtr.resident import Resident,TEXTURE_2D,DEPTH_STENCIL,RENDER_TARGET
 from PIL import Image
 
+def terrain_arrays(assets,maps):
+    """Repack top BC7 faces from an RE4 16-slice layer set without re-encoding."""
+    from .stage import decode
+    def array(name,fmt):
+        raw=assets.get(maps[name],'143221013')
+        if not raw:raise ValueError('缺少地面数组')
+        w,h,_,faces,stride,form=struct.unpack_from('<HHHBBI',raw,8)
+        if (w,h,faces,form)!=(512,512,16,fmt):raise ValueError('地面数组格式未支持')
+        result=np.empty((4,128,4,2048),np.uint8)
+        for k in range(16):
+            off,pitch,n=struct.unpack_from('<QII',raw,40+k*stride)
+            if pitch!=2048 or n!=262144:raise ValueError('地面数组间距错误')
+            result[k//4,:,k%4]=np.frombuffer(raw,np.uint8,n,off).reshape(128,2048)
+        return result.tobytes()
+    splat=decode(assets.get(maps['InputSplatMap'],'143221013')).getchannel('R')
+    if splat.size!=(2048,2048):raise ValueError('地面分布图尺寸未支持')
+    return splat.tobytes(),array('ALBD',99),array('NormalRoughnessOcclusionMap',98)
+
 @lru_cache(1)
 def room_geometry(code):
     from .stage import decode
     from .particles import Assets
     assets=Assets(Path('offline'))
     atlas=Image.new('RGBA',(4096,4096),(110,102,93,255))
-    textures={'':0}
+    normals=Image.new('RGBA',(4096,4096),(128,128,192,255))
+    ground=None
+    textures={}
     vertices=[];indices=[];base=0
-    report=dict(meshes=0,instances=0,materials=0,missing=[],plain=0)
+    origin=anchor()[:3,3] if code=='st47_101' else ROOMS.get(code,(None,None))[1]
+    report=dict(meshes=0,instances=0,materials=0,missing=[],plain=0,normals=0,terrain=0,
+                cutouts=0,redirects=0,overflow=0)
     def tile(mat):
         maps={v.tex_type:v.tex_path for v in mat.textures}
         k=next((maps[x] for x in ('BaseDielectricMap','BaseDielectricMapBase','BaseMetalMap','BaseAlphaMap','ALBD','BaseMap','BaseMetalMapBase') if x in maps),'')
-        if k in textures:return textures[k]
+        if not k:return 0
+        key=next((maps[t] for t in ('NormalRoughnessCavityMap','NormalRoughnessMap','NormalRoughnessCavityMapBase') if t in maps),None)
+        alpha=maps.get('AlphaTranslucentOcclusionSSSMap') if 'alphatest' in mat.header.mmtr_path.lower() else None
+        signature=(k,key,alpha)
+        if signature in textures:return textures[signature]
+        i=1+report.get('atlas',0)
+        if i>=256:
+            report['overflow']+=1
+            textures[signature]=0
+            return 0
         try:
-            image=decode(assets.get(k,'143221013')).resize((256,256))
+            image=decode(assets.get(k,'143221013')).convert('RGBA')
+            image.putalpha(255)
+            image=image.resize((256,256))
         except (ValueError,OSError,struct.error):
             report['missing'].append(k)
-            textures[k]=0
+            textures[signature]=0
             return 0
-        i=len(textures)
-        if i>=256:raise ValueError('场景预览纹理超过图集容量')
+        if alpha:
+            try:
+                image.putalpha(decode(assets.get(alpha,'143221013')).getchannel('R').resize((256,256)))
+                report['cutouts']+=1
+            except (ValueError,OSError,struct.error):report['missing'].append(alpha)
         atlas.paste(image,(i%16*256,i//16*256))
-        textures[k]=i
+        if key:
+            try:
+                normal=decode(assets.get(key,'143221013')).resize((256,256))
+                normals.paste(normal,(i%16*256,i//16*256))
+                report['normals']+=1
+            except (ValueError,OSError,struct.error):report['missing'].append(key)
+        textures[signature]=i
+        report['atlas']=i
         return i
     for (path,mdf),matrices in parts(code).items():
         mesh=assets.models.resource(path)
@@ -180,15 +226,27 @@ def room_geometry(code):
         lookup={v.header.mat_name.casefold():v for v in md.materials} if md else {}
         report['meshes']+=1
         report['instances']+=len(matrices)
-        for name,pos,norm,uv,ix in surfaces(mesh,0 if 'terrain' in path or 'rock' in path else -1):
+        nearby=origin is not None and any(np.linalg.norm(m[:3,3]-origin)<9 for m in matrices)
+        for name,pos,norm,uv,ix in surfaces(mesh,0 if nearby or 'terrain' in path or 'rock' in path else -1):
             material=lookup.get(name)
             if material is None and len(lookup)==1:material=next(iter(lookup.values()))
+            if material and 'raytraceingredirecter' in material.header.mmtr_path.lower():
+                report['redirects']+=1
+                continue
             idx=tile(material) if material else 0
             if not idx:report['plain']+=1
             report['materials']+=1
             data=np.empty((len(pos),9),np.float32)
             data[:,6:8]=uv
-            terrain='terrainv2' in name and 'ALBD' in {t.tex_type for t in material.textures} if material else False
+            maps={t.tex_type:t.tex_path for t in material.textures} if material else {}
+            terrain={'ALBD','InputSplatMap','NormalRoughnessOcclusionMap'}<=maps.keys()
+            if terrain and not ground:
+                try:
+                    ground=terrain_arrays(assets,maps)
+                    report['terrain']=16
+                except (ValueError,struct.error,OSError):
+                    report['missing'].append(maps['ALBD'])
+            terrain=terrain and bool(ground)
             data[:,8]=-idx if terrain else idx
             for m in matrices:
                 if abs(np.linalg.det(m[:3,:3]))<1e-10:continue
@@ -200,13 +258,13 @@ def room_geometry(code):
                 base+=len(pos)
     report.update(atlas=sum(i!=0 for i in textures.values()),vertices=base,triangles=sum(map(len,indices))//3)
     if not vertices:raise ValueError('关卡未找到可绘制的静态模型 '+code)
-    return np.vstack(vertices).tobytes(),np.concatenate(indices).astype('<u4').tobytes(),atlas.tobytes(),report
+    return np.vstack(vertices).tobytes(),np.concatenate(indices).astype('<u4').tobytes(),atlas.tobytes(),report,normals.tobytes(),ground
 
 def nearby_faces(s,radius=4.5):
     """Extract a local double-sided collision surface from visible LOD triangles."""
     code=room_code(s)
     if not code:return
-    v,i,_,_=room_geometry(code)
+    v,i,*_=room_geometry(code)
     m=room_to_actor(s,0)
     vertices=np.frombuffer(v,np.float32).reshape(-1,9)[:,:3]
     faces=np.frombuffer(i,np.uint32).reshape(-1,3)
@@ -229,13 +287,24 @@ def cube_atlas(probes):
         if len(tiles)==32:break
         raw=original_resource(path+'.143221013')
         if not raw or len(raw)<520 or struct.unpack_from('<HHHBBI',raw,8)!=(256,256,1,6,80,95):continue
-        offsets=[struct.unpack_from('<QII',raw,40+80*i) for i in range(6)]
-        if any(size!=65536 or off+size>len(raw) for off,pitch,size in offsets):continue
-        tiles.append(np.frombuffer(b''.join(raw[off:off+size] for off,pitch,size in offsets),np.uint8).reshape(384,1024))
+        # Each face occupies 256 + 128 + 64 + 32 + 16 texels in a 512-wide slot.
+        # Strip D3D row padding from the two lowest mips.
+        grid=np.zeros((384,2048),np.uint8)
+        try:
+            for face in range(6):
+                for level in range(5):
+                    off,pitch,size=struct.unpack_from('<QII',raw,40+80*face+16*level)
+                    w=256>>level
+                    if pitch<4*w or size!=pitch*(w//4):raise ValueError('反射贴图间距错误')
+                    x=4*(512-2*w)
+                    y=face*64
+                    grid[y:y+w//4,x:x+4*w]=np.frombuffer(raw,np.uint8,size,off).reshape(-1,pitch)[:,:4*w]
+        except (ValueError,struct.error):continue
+        tiles.append(grid)
         accepted.append((pos,path))
-    pixels=np.zeros((max(1,(len(tiles)+3)//4),384,4,1024),np.uint8)
+    pixels=np.zeros((max(1,(len(tiles)+3)//4),384,4,2048),np.uint8)
     for i,tile in enumerate(tiles):pixels[i//4,:,i%4]=tile
-    return accepted,(1024,len(pixels)*1536),pixels.tobytes()
+    return accepted,(2048,len(pixels)*1536),pixels.tobytes()
 
 ROOM_CB="""
 cbuffer Room:register(b0){
@@ -252,14 +321,16 @@ Surface main(float3 p:POSITION,float3 n:NORMAL,float3 uv:TEXCOORD0){
 ROOM_LIGHT=ROOM_CB+"""
 Texture2D<float4> cubeFaces:register(t1);
 Texture2D<float> shadow:register(t2);
-int2 tileOrigin(int i){return int2(i%4*256,i/4*1536);}
-float3 envmap(float3 p,float3 r){
+int2 tileOrigin(int i){return int2(i%4*512,i/4*1536);}
+float3 envmap(float3 p,float3 r,float rough){
  if(counts.y<1||opts.y==0)return 0;
  float3 a=abs(r);float2 uv;int face;
  if(a.x>=max(a.y,a.z)){uv=float2(-sign(r.x)*r.z,-r.y)/a.x;face=r.x<0?1:0;}
  else if(a.y>a.z){uv=float2(r.x,sign(r.y)*r.z)/a.y;face=r.y<0?3:2;}
  else {uv=float2(sign(r.z)*r.x,-r.y)/a.z;face=r.z<0?5:4;}
- int2 coord=int2(saturate(uv*.5+.5)*255);
+ int width=256>>int(round(4*saturate(rough)));
+ int2 coord=int2(saturate(uv*.5+.5)*(width-1));
+ coord.x+=512-2*width;
  coord.y+=face*256;
  float2 best=1e20; int2 near=0;
  [loop]for(int j=0;j<int(counts.y);j++){
@@ -288,19 +359,60 @@ float3 incident(float3 xyz,float3 n){
 """
 ROOM_PS=ROOM_LIGHT+"""
 Texture2D<float4> atlas:register(t0);
+Texture2D<float4> normalMap:register(t3);
+Texture2D<float> distribution:register(t4);
+Texture2D<float4> layers:register(t5);
+Texture2D<float4> relief:register(t6);
+float4 tileAt(Texture2D<float4> tex,int2 base,float2 uv,float width){
+ float2 q=frac(uv)*(width-1.01);
+ int2 p=base+int2(q);
+ return lerp(lerp(tex[p],tex[p+int2(1,0)],frac(q.x)),
+             lerp(tex[p+int2(0,1)],tex[p+1],frac(q.x)),frac(q.y));
+}
+void ground(float2 mask,float2 uv,out float3 color,out float4 nr){
+ float2 q=saturate(mask)*2048-.5;
+ float2 f=frac(q);
+ color=0;nr=0;
+ [unroll]for(int k=0;k<4;k++){
+   int2 corner=int2(k%2,k/2);
+   int id=clamp(int(round(distribution[clamp(int2(floor(q))+corner,0,2047)]*255./16.)),0,15);
+   int2 base=int2(id%4,id/4)*512;
+   float w=(corner.x?f.x:1-f.x)*(corner.y?f.y:1-f.y);
+   color+=w*tileAt(layers,base,uv,512).rgb;
+   nr+=w*tileAt(relief,base,uv,512);
+ }
+}
 float4 main(Surface s):SV_Target{
  float3 n=normalize(s.n);float3 v=normalize(eye.xyz-s.xyz);
  if(dot(v,n)<0)n=-n;
  int id=int(abs(round(s.uv.z)));int2 tile=int2(id%16,id/16)*256;
  float2 uv=s.uv.xy;
  if(s.uv.z<0)uv=(abs(n.y)>.7?s.xyz.xz:abs(n.x)>abs(n.z)?s.xyz.zy:s.xyz.xy)*.21;
- float2 q=frac(uv)*254.99;
- int2 p=tile+int2(q);
- float3 a=lerp(lerp(atlas[p].rgb,atlas[p+int2(1,0)].rgb,frac(q.x)),
-               lerp(atlas[p+int2(0,1)].rgb,atlas[p+1].rgb,frac(q.x)),frac(q.y));
+ float3 a;float4 nr;
+ if(s.uv.z<0){
+    ground(s.uv.xy,uv,a,nr);
+    a*=lerp(.65,1.3,nr.a);
+ }else{
+    float4 base=tileAt(atlas,tile,uv,256);
+    clip(base.a-.45);
+    a=base.rgb;
+    nr=tileAt(normalMap,tile,uv,256);
+ }
+ float3 dp1=ddx(s.xyz),dp2=ddy(s.xyz);
+ float2 st1=ddx(uv),st2=ddy(uv);
+ float3 tangent=(dp1*st2.y-dp2*st1.y)*sign(st1.x*st2.y-st1.y*st2.x);
+ tangent-=n*dot(tangent,n);
+ if(dot(tangent,tangent)>1e-12){
+   tangent=normalize(tangent);
+   float2 xy=nr.xy*2-1;
+   n=normalize(n+.64*(tangent*xy.x+cross(n,tangent)*xy.y));
+ }
+ float rough=clamp(nr.z,.08,1.);
  float3 illumination=sky.rgb*(.185+.12*n.y)+sun.w*saturate(dot(n,sun.xyz))+incident(s.xyz,n);
  float3 r=reflect(-v,n);
- float3 spec=opts.y*envmap(s.xyz,r)*(.026+.056*pow(1-saturate(dot(n,v)),4));
+ float3 spec=opts.y*envmap(s.xyz,r,rough)*(.026+.056*pow(1-saturate(dot(n,v)),4));
+ spec*=1.4-rough;
+ spec+=pow(saturate(dot(n,normalize(v+sun.xyz))),lerp(96,6,rough))*sun.w*.055;
  float dist=length(eye.xyz-s.xyz);
  float haze=1-exp(-max(dist-3,0)*opts.z);
  float3 ql=mul(float4(s.xyz,1),shadowVP).xyz;
@@ -312,7 +424,20 @@ float4 main(Surface s):SV_Target{
       oc+=step(ql.z+.0005,shadow[int2(st*float2(w,h))+int2(x,y)]);
    vis=1-.57*oc/9;
  }
- float3 rgb=(a*illumination*float3(.72,.56,.45)+spec*.5)*vis;
+ float3 rgb=(a*illumination*float3(.85,.78,.73)+spec*.52)*vis;
+ if(opts.z>0&&opts.w>0){
+   // Six samples through the same light-space depth map used by geometry.
+   float litFog=0;
+   uint w,h;shadow.GetDimensions(w,h);
+   [unroll]for(int j=0;j<6;j++){
+     float3 p=lerp(eye.xyz,s.xyz,(j+.5)/6);
+     float3 l=mul(float4(p,1),shadowVP).xyz;
+     float2 uv=l.xy*float2(.5,-.5)+.5;
+     if(all(uv>=0)&&all(uv<1)&&l.z>0&&l.z<1)
+         litFog+=step(shadow[int2(uv*float2(w,h))],l.z+.001);
+   }
+   rgb+=sky.rgb*litFog*.012*saturate(1-exp(-opts.z*dist));
+ }
  return float4(lerp(rgb,sky.rgb*float3(.134,.108,.084),haze),1);
 }"""
 
@@ -332,8 +457,16 @@ float4 main(float4 xy:SV_Position):SV_Target{
  if(dot(v,n)<0)n=-n;
  float4 color=lit[p];
  if(z<=0)return color;
- float3 spec=envmap(pos,reflect(-v,n))*(.025+.043*pow(1-saturate(dot(n,v)),4));
+ float3 spec=envmap(pos,reflect(-v,n),.88)*(.004+.006*pow(1-saturate(dot(n,v)),4));
  return float4(color.rgb+albedo[p].rgb*incident(pos,n)*.55+spec,color.a);
+}"""
+
+CASTER=ROOM_CB+"""
+Texture2D<float4> atlas:register(t0);
+float4 main(Surface s):SV_Target{
+ int id=int(round(s.uv.z));
+ if(id>0)clip(atlas[int2(id%16,id/16)*256+int2(frac(s.uv.xy)*255)].a-.45);
+ return 0;
 }"""
 
 class Room:
@@ -341,7 +474,7 @@ class Room:
         self.device=device
         self.code=code
         self.chapter=chapter or ROOMS.get(code,('cp10_chp1_1',))[0]
-        v,i,atlas,info=room_geometry(code)
+        v,i,atlas,info,normal,terrain=room_geometry(code)
         self.info=info.copy()
         spots,all_probes=lights(code,self.chapter)
         self.probes,sz,data=cube_atlas(all_probes)
@@ -358,12 +491,16 @@ class Room:
             self.sources.extend([*m[:3,3],max(.1,d['ReferenceEffectiveRange'].value),*m[:3,2],
                 cone,*vec(d['Color'])*d['Intensity'].value,0])
         self.owned=[self.vertex,self.index,self.tex,self.cube]
+        self.normal=device.texture(28,(4096,4096),0,normal)
+        self.terrain=[device.texture(fmt,(2048,2048),0,data)
+                      for fmt,data in zip((61,99,98),terrain or ())]
+        self.owned.extend([self.normal,*self.terrain])
         self.steps={}
     def close(self):
         self.device.release(self.owned)
         self.steps.clear()
-    def update(self,vp,eye,sun=(.4,.85,.3),gain=1,local=True,probe=True,fog=.023,shadow=None):
-        self.data=np.float32([*vp.ravel(),*eye,1,*sun,gain,1.,.98,.95,1,local,probe,fog,shadow is not None,
+    def update(self,vp,eye,sun=(.4,.85,.3),gain=1,local=True,probe=True,fog=.023,shadow=None,hue=(1.,.98,.95)):
+        self.data=np.float32([*vp.ravel(),*eye,1,*sun,gain,*hue,1,local,probe,fog,shadow is not None,
              self.info['spots'],len(self.probes),0,0,*[x for p,t in self.probes for x in (*p,1)],
              *([0.]*(128-len(self.probes)*4)),*self.sources,*([0.]*(384-len(self.sources))),
              *(shadow if shadow is not None else np.eye(4)).ravel()]).tobytes()
@@ -375,12 +512,14 @@ class Room:
         return self.cb
     def actor(self,lit,form,target):
         w,h=lit.scene.size
+        self.dimensions=(w,h,1/w,1/h)
         key=('actor',target,lit.scene.depth,lit.scratch)
         if key not in self.steps:
-            cam=self.device.following(('room-camera',id(self),w,h),lambda:np.float32([*self.inverse,w,h,1/w,1/h]).tobytes())
-            self.owned.append(cam)
+            if not hasattr(self,'camera_cb'):
+                self.camera_cb=self.device.following(('room-camera',id(self)),lambda:np.float32([*self.inverse,*self.dimensions]).tobytes())
+                self.owned.append(self.camera_cb)
             self.steps[key]=lit.fullscreen(ACTOR_LIGHT,[(form,lit.scratch),(95,self.cube),(21,lit.shadow),
-                (21,lit.scene.depth),lit.scene.gbuffer_targets()[1]],(form,target),(w,h),(self.constant(),cam))
+                (21,lit.scene.depth),lit.scene.gbuffer_targets()[1]],(form,target),(w,h),(self.constant(),self.camera_cb))
         return self.steps[key]
     def step(self,size,target,depth,shadow=None,*,caster=False):
         key=(size,target,depth,shadow,caster)
@@ -389,10 +528,15 @@ class Room:
         w,h=size
         cb=self.constant()
         vs=ROOM_VS.replace('),vp);','),shadowVP);') if caster else ROOM_VS
-        ps='float4 main(float4 p:SV_Position):SV_Target{return 0;}' if caster else ROOM_PS
+        ps=CASTER if caster else ROOM_PS
         tables=[(lp.RANGE_CBV,0,0,1,0,0,((0,cb),))]
-        if not caster:
-            tables.append((lp.RANGE_SRV,0,0,3,TEXTURE_2D,lp.SHADER_VISIBILITY['pixel'],((0,29,self.tex),(1,95,self.cube))+(((2,21,shadow),) if shadow is not None else ())))
+        if caster:
+            tables.append((lp.RANGE_SRV,0,0,1,TEXTURE_2D,lp.SHADER_VISIBILITY['pixel'],((0,29,self.tex),)))
+        else:
+            entries=[(0,29,self.tex),(1,95,self.cube),(3,28,self.normal)]
+            if shadow is not None:entries.append((2,21,shadow))
+            entries.extend((4+i,fmt,tex) for i,(fmt,tex) in enumerate(zip((61,99,98),self.terrain)))
+            tables.append((lp.RANGE_SRV,0,0,7,TEXTURE_2D,lp.SHADER_VISIBILITY['pixel'],tuple(entries)))
         job=dict(vertex_shader=_compiled(vs,'vs_5_0'),pixel_shader=_compiled(ps,'ps_5_0'),
           vertex_buffers=[(self.vertex,36,0)],elements=[('POSITION',0,6,0,0,0,0),('NORMAL',0,6,0,12,0,0),('TEXCOORD',0,6,0,24,0,0)],
           indices=self.index,index_format=42,topology=lp._TRIANGLE_LIST,draw=(self.n,1,0,0,0),rasterizer=lp._RASTERIZER,

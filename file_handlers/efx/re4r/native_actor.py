@@ -68,11 +68,14 @@ class NativeActor:
             self.models.append(model)
             owners.append(MeshObject(tuple(draw),self.placement(model,d,f),True,0))
         self.masters=tuple(masters)
-        self.mesh=MeshScene(owners,load,camera,profile=profile,shader_target=catalog.master_target,hardware=True,
+        from .native_mesh import register,ParticleScene
+        self.batches=register(s,owners,load,catalog,self.parameters,self.overrides) if s.native_fx else []
+        self.mesh=ParticleScene(owners,load,camera,profile=profile,shader_target=catalog.master_target,hardware=True,
                  phases={phase.key for phase in catalog.phases},pass_file=lambda name,raw:parsed(name,raw).document,
                  captured=view_constants(catalog,profile,load))
         from .level import StagePasses
-        self.source=weakref.ref(s.sim) if s.native_fx else lambda:None
+        self.source=weakref.ref(s.sim)
+        self.native_fx=s.native_fx
         self.frame=StagePasses(self.mesh,pass_file=parsed)
         self.passes=tuple(passes)
         self.gpu_pass=None
@@ -99,6 +102,8 @@ class NativeActor:
         for j,m in enumerate(self.models):mesh.place(j,self.placement(m,d,f))
         key=np.array(s.key_light)*[-1,1,-1]
         light=Light(tuple(camera.view[:,:3].T@(key/np.linalg.norm(key))),(4.8*s.exposure,)*3,1.,None,(23,32,43))
+        from .native_mesh import select
+        select(s,mesh,self.batches,f)
         self.frame.setup_light(s,camera)
         if s.level:light=self.frame.main_light
         if self.gpu_pass:self.gpu_pass.select(s,f)
@@ -145,7 +150,7 @@ def draw_native(s,p,w,h,f,angles):
         camera=replace(camera,size=(k*w,k*h))
     a=getattr(assets,'native_actor',None)
     try:
-        if a is None or (s.native_fx and a.source() is not s.sim) or a.overrides is not getattr(s,'overrides',a.overrides) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
+        if a is None or a.native_fx!=s.native_fx or (a.native_fx and a.source() is not s.sim) or a.overrides is not getattr(s,'overrides',a.overrides) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
             if a is not None:
                 a.frame.close()
                 a.mesh.close()

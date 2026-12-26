@@ -45,6 +45,9 @@ class Studio(QDialog):
         self.material_page()
         self.shader_page()
         self.optics_page()
+        self.diagnostics=QPlainTextEdit()
+        self.diagnostics.setReadOnly(True)
+        self.tabs.addTab(self.diagnostics,'绘制诊断')
         self.tabs.currentChanged.connect(self.changed_tab)
         self.poll=QTimer(self,interval=525)
         self.poll.timeout.connect(self.check)
@@ -71,6 +74,37 @@ class Studio(QDialog):
 
     def changed_tab(self,index):
         if index==1:self.scan()
+        if index==4:self.describe()
+
+    def describe(self):
+        s=self.panel.cv.scene
+        rows=[]
+        if s:
+            sim=s.sim
+            rows.append(f'F{int(self.panel.state.playback.frame)}    当前帧粒子')
+            for i in sorted(s.fx_submitted|s.mesh_submitted):
+                if i in s.mesh_submitted:
+                    rows.append(f'{i:02}  GPU Mesh · DeferredStatic 已提交')
+                    continue
+                g=s.gpu_layers.get(i)
+                program=('RibbonShader' if g.kind==1 else 'BillboardShader') if g else sim.fx_programs.get(i,'VSDF')
+                result='有颜色输出' if i in s.fx_drawn else '无可见输出，回退兼容绘制'
+                rows.append(f'{i:02}  {program} · {result}')
+            if len(rows)==1:rows.append('没有提交原生粒子')
+            rows.extend(f'{i:02}  {error}' for i,error in sim.fx_failures.items())
+            rows.extend(getattr(s,'fx_errors',()))
+            actor=getattr(sim.assets,'native_actor',None)
+            if actor and s.native_mat:
+                rows.append('\n本模型已构建的 MMTR 程序 · 非逐帧计数')
+                for purpose,name,target,program in sorted(getattr(actor.mesh,'stage_programs',())):
+                    rows.append(f'{purpose}  /  {name}  [{target}, {program}]')
+            rows.extend(['','场景表面使用预览着色器。','屏幕 HLSL 已启用' if self.fx.enabled else '屏幕 HLSL 已关闭'])
+        content='\n'.join(rows) or '等待预览'
+        if content!=self.diagnostics.toPlainText():
+            scroll=self.diagnostics.verticalScrollBar()
+            pos=scroll.value()
+            self.diagnostics.setPlainText(content)
+            scroll.setValue(pos)
 
     def room_page(self):
         f=self.page('关卡')
@@ -84,6 +118,9 @@ class Studio(QDialog):
         f.addRow('旋转偏移  /  °',self.spin)
         self.solid=QCheckBox('附近 4.5 m 预览网格参与碰撞')
         f.addRow(self.solid)
+        self.full=QCheckBox('从 F0 起播放特效，不受动作攻击窗口限制')
+        self.full.setChecked(self.panel.free_efx)
+        f.addRow(self.full)
         buttons(f,('加载 / 应用',self.place),('复位位置',self.home))
         self.stats=QLabel()
         self.stats.setWordWrap(True)
@@ -109,6 +146,7 @@ class Studio(QDialog):
             except (ValueError,KeyError,OSError) as exc:
                 self.status.setText(str(exc))
                 return
+        p.free_efx=self.full.isChecked()
         p.room_choice=code
         p.offset_xyz=tuple(w.value() for w in self.shift)
         p.angle_offset=math.radians(self.spin.value())
@@ -196,7 +234,7 @@ class Studio(QDialog):
         self.combo=QComboBox()
         self.combo.addItems(PRESETS.keys())
         f.addRow('模板',self.combo)
-        info=QLabel('float3 effect(float3 rgb, float2 uv, float depth, float actor)   ·   填入函数体。depth 为米，actor 包含角色与武器。')
+        info=QLabel('float3 effect(float3 rgb, float2 uv, float depth, float actor)   ·   填入函数体。depth 为米，actor 包含角色、武器和原生不透明粒子。')
         info.setWordWrap(True)
         f.addRow(info)
         self.body=QPlainTextEdit()
@@ -254,11 +292,21 @@ class Studio(QDialog):
 
     def set_fx(self,key,value):
         setattr(self.fx,key,value)
-        if key=='enabled' and not value:self.fx.clear()
+        if key=='enabled' and not value:
+            self.fx.clear()
+            self.fx.issue=''
         self.panel.cv.update()
+
+    def sample(self,on):
+        self.panel.supersample=on
+        self.panel.options()
 
     def optics_page(self):
         f=self.page('镜头')
+        self.ss=QCheckBox('2×2 超采样 · 原生视口小于 140 万像素时有效')
+        self.ss.setChecked(self.panel.supersample)
+        self.ss.toggled.connect(self.sample)
+        f.addRow(self.ss)
         f.addRow(QLabel('需在屏幕 HLSL 页启用，可选原色模板。'))
         for key,title in [('aa','边缘平滑'),('auto','自动曝光')]:
             box=QCheckBox(title)
@@ -277,10 +325,12 @@ class Studio(QDialog):
         s=self.panel.cv.scene
         stats=getattr(s,'level_info',{})
         if self.tabs.currentIndex()==1 and not self.catalog:self.scan()
+        if self.tabs.currentIndex()==4:self.describe()
         if self.fx.issue:self.status.setText(self.fx.issue)
         if self.panel.cv.problem:self.stats.setText(self.panel.cv.problem[:180])
         elif stats.get('room'):
             self.stats.setText(f"{stats['room']}    {stats['instances']} 实例    {stats['materials']} 表面\n"
                 f"{stats['spots']} 局部灯    {stats['probes']} 探针    "
-                f"{len(stats['missing'])} 项缺失    {getattr(s.sim,'room_count',0)} 碰撞面")
+                f"{stats['cutouts']} 裁切贴图    {stats['terrain']} 地表层\n"
+                f"{stats['plain']} 纯色表面    {stats['overflow']} 贴图超限    {len(stats['missing'])} 项缺失    {getattr(s.sim,'room_count',0)} 碰撞面")
         else:self.stats.setText('没有加载关卡几何。')

@@ -154,12 +154,13 @@ class StagePasses(lp.LightPasses):
             "blend":(0,0,[_UNBLENDED]),"heap":[],"size":size,"tables":tables,
             "viewport":(0.,0.,float(w),float(h),0.,1.),"scissor":(0,0,w,h),"targets":[target],"depth":None})
     def setup_light(self,s,camera):
-        from .location import room_code
+        from .location import room_code,ROOMS,SKIES
         code=room_code(s)
         self.in_room=bool(code)
         self.capture_mask=getattr(s,'capture_mask',False)
         s.level_info={}
         chapter='cp11_chp1_1' if code and code.startswith('st47') else 'cp10_chp'+LEVELS[s.level-1]
+        if code in ROOMS and code!=SKIES[s.level]:chapter=ROOMS[code][0]
         if self.room and (self.room.code!=code or self.room.chapter!=chapter):
             self.room.close()
             self.room=None
@@ -229,7 +230,7 @@ class StagePasses(lp.LightPasses):
             world=room_to_actor(s,0)
             sun=world[:3,:3].T@L
             self.room.update(world.T@vp,world[:3,:3].T@(eye-world[:3,3]),sun,gain*.34,s.local_lights,s.reflections,
-                             fo['_Density']*.017 if s.post else 0,world.T@sc if s.shadows else None)
+                             fo['_Density']*.017 if s.post else 0,world.T@sc if s.shadows else None,np.clip(hue,.48,1.55))
             self.stats.update(self.room.info)
         if s.shadows:
             m.camera=shadow

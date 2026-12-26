@@ -80,6 +80,7 @@ class Scene:
         self.post=self.shadows=True
         self.native_fx=False
         self.fx_errors=[]
+        self.mesh_submitted=set()
         self.fx_drawn=set()
         self.fx_submitted=set()
         self.fx_fallback=set()
@@ -347,6 +348,7 @@ class Scene:
         cy,sy,cp,sp=math.cos(self.yaw),math.sin(self.yaw),math.cos(self.pitch),math.sin(self.pitch)
         units=self.zoom*min(h,w*0.77)/self.span
         self.depth=None
+        self.mesh_submitted=set()
         self.fx_drawn=set()
         self.fx_submitted=set()
         self.fx_fallback=set()

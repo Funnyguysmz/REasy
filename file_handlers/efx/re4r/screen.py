@@ -65,8 +65,12 @@ class Filter:
         size=w,h=img.width(),img.height()
         raw=bytes(img.constBits())
         past=self._history
-        key=(size,scene.level,getattr(scene,'room_code',None),self.body)
-        valid=bool(self.motion and past and past[0]==key and past[1]+1==tick)
+        key=(id(scene),size,scene.level,getattr(scene,'room_code',None),self.body)
+        previous=None
+        if self.motion and past and past[0]==key:
+            if past[1]+1==tick:previous=past[2]
+            elif past[1]==tick:previous=past[3]
+        valid=previous is not None
         exposure=2.**self.ev
         if self.auto:
             grid=np.frombuffer(raw,'u1').reshape(h,w,4)[::max(h//64,1),::max(w//64,1),:3]
@@ -91,15 +95,14 @@ class Filter:
         try:
             color=texture(28,0,raw)
             depth=texture(16,0,data.tobytes())
-            prev=texture(28,0,past[2]) if valid else color
+            prev=texture(28,0,previous) if valid else color
             target=texture(28,RENDER_TARGET)
             cb=dev.buffer(params.tobytes())
             owned.append(cb)
             dev.pending.append(self.fullscreen(source_for(self.body),
                 [(28,color),(16,depth),(28,prev)],(28,target),size,cb))
             pixels=dev.flush([target])[0]
-            if self.motion and (not past or past[1]!=tick):
-                self._history=(key,tick,raw)
+            self._history=(key,tick,raw,previous) if self.motion else None
             self.issue=''
             return QImage(pixels,w,h,w*4,QImage.Format_RGBA8888).copy()
         finally:
