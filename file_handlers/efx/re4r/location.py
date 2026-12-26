@@ -178,6 +178,7 @@ def room_geometry(code):
     ground=None
     textures={}
     vertices=[];indices=[];base=0
+    ranges=[]
     origin=anchor()[:3,3] if code=='st47_101' else ROOMS.get(code,(None,None))[1]
     report=dict(meshes=0,instances=0,materials=0,missing=[],plain=0,normals=0,terrain=0,
                 cutouts=0,redirects=0,overflow=0)
@@ -248,15 +249,16 @@ def room_geometry(code):
                     report['missing'].append(maps['ALBD'])
             terrain=terrain and bool(ground)
             data[:,8]=-idx if terrain else idx
-            for m in matrices:
+            for ordinal,m in enumerate(matrices):
                 if abs(np.linalg.det(m[:3,:3]))<1e-10:continue
                 data[:,:3]=pos@m[:3,:3].T+m[:3,3]
                 data[:,3:6]=norm@np.linalg.inv(m[:3,:3])
                 if np.max(abs(data[:,:3]))>10000:continue
                 vertices.append(data.copy())
+                ranges.append(((path,mdf,ordinal,name),len(ix)))
                 indices.append(ix+base)
                 base+=len(pos)
-    report.update(atlas=sum(i!=0 for i in textures.values()),vertices=base,triangles=sum(map(len,indices))//3)
+    report.update(_ranges=ranges,atlas=sum(i!=0 for i in textures.values()),vertices=base,triangles=sum(map(len,indices))//3)
     if not vertices:raise ValueError('关卡未找到可绘制的静态模型 '+code)
     return np.vstack(vertices).tobytes(),np.concatenate(indices).astype('<u4').tobytes(),atlas.tobytes(),report,normals.tobytes(),ground
 
@@ -470,16 +472,24 @@ float4 main(Surface s):SV_Target{
 }"""
 
 class Room:
-    def __init__(self,device,code='st47_101',chapter=None):
+    def __init__(self,device,code='st47_101',chapter=None,promoted=None):
         self.device=device
         self.code=code
         self.chapter=chapter or ROOMS.get(code,('cp10_chp1_1',))[0]
         v,i,atlas,info,normal,terrain=room_geometry(code)
         self.info=info.copy()
+        ranges=self.info.pop('_ranges')
+        if promoted:
+            # The shared collision mesh remains intact. Only remove index ranges
+            # whose surfaces run natively from the fallback and shadow passes.
+            sizes=np.array([count for key,count in ranges])
+            keep=np.repeat([key not in promoted for key,count in ranges],sizes)
+            self.info['replaced_triangles']=int((~keep).sum())//3
+            i=np.frombuffer(i,'<u4')[keep].tobytes()
         spots,all_probes=lights(code,self.chapter)
         self.probes,sz,data=cube_atlas(all_probes)
         self.vertex=device.scene.buffer(v,0,0)
-        self.index=device.scene.buffer(i,0,0)
+        self.index=device.scene.buffer(i or bytes(4),0,0)
         self.n=len(i)//4
         self.tex=device.texture(29,(4096,4096),0,atlas)
         self.cube=device.texture(95,sz,0,data)

@@ -1,5 +1,6 @@
 """Local RE4 Stage. The two extra passes surround REasy's forward phase."""
 from functools import lru_cache
+from pathlib import Path
 import math,struct
 import numpy as np
 from file_handlers.mmtr import light_passes as lp
@@ -83,12 +84,34 @@ float visibility(float3 p,float bias) {
  }
  return vis/25;
 }
+// Estimate local occlusion of incident sky light in world units. Avoid
+// dark silhouettes at viewport boundaries and across distant depth layers.
+float openSky(int2 pixel,float3 p,float3 n) {
+ float pitch=max(1e-4,max(length(ddx(p)),length(ddy(p))));
+ float radius=clamp(.56/pitch,2.,size.y*.067);
+ float occ=0.;
+ [unroll] for(int k=0;k<16;k++) {
+   float2 dir=float2(cos(k*2.39996),sin(k*2.39996));
+   int2 tap=pixel+int2(round(dir*(k+1)*radius/16.));
+   if(any(tap<0)||any(tap>=int2(size.xy)))continue;
+   float d=depth[tap];
+   if(d<=0)continue;
+   float3 delta=world(tap+.5,d)-p;
+   float r2=max(1e-7,dot(delta,delta));
+   occ+=saturate((dot(delta,n)-.004)*rsqrt(r2)-.08)*saturate(1.-r2/.64);
+ }
+ return 1.-min(.72,2.*occ/16.);
+}
 float4 main(float4 pos:SV_Position):SV_Target {
  int2 ij=int2(pos.xy);float z=depth[ij];
  float3 p=world(pos.xy,z),r=normalize(p-eye.xyz);
  float3 n=normalize(cross(ddy(p),ddx(p)));
  if(dot(n,r)>0)n=-n;
  float3 col;
+ float ambient=1;
+ #ifdef NATIVE_ROOM
+ ambient=openSky(ij,p,n);
+ #endif
  if(z>0){
    float3 bounce=max(.075,skySH[0].rgb+n.x*skySH[1].rgb+n.y*skySH[2].rgb+n.z*skySH[3].rgb);
    bounce+=env.www;
@@ -96,7 +119,13 @@ float4 main(float4 pos:SV_Position):SV_Target {
    float3 albedo=base[ij].rgb;
    float facing=saturate(dot(n,float3(skySH[0].a,skySH[1].a,skySH[2].a)));
    float vis=visibility(p,.0008+.0012*(1-facing));
-   col=lit[ij].rgb*(.31+.69*vis)+albedo*bounce*.74;
+   float3 litSurface=lit[ij].rgb*(.31+.69*vis);
+   #ifdef NATIVE_ROOM
+   // Convert the cosine-weighted incident term to diffuse radiance.
+   col=litSurface+albedo*bounce*ambient*.31830989;
+   #else
+   col=litSurface+albedo*bounce*.74;
+   #endif
  }else{
    float d=(eye.w-eye.y)/min(-.00001,r.y);
    col=ibl(r)*.38;
@@ -132,7 +161,27 @@ float4 main(float4 pos:SV_Position):SV_Target {
 class StagePasses(lp.LightPasses):
     active=False
     room=None
+    def resolve(self,texture,s,shown):
+        grade=bool(s.reference_grade and s.level==4 and getattr(s,'match_camera',False)
+                   and self.in_room and self.room.code=='st47_101')
+        if not (s.post and (grade or (self.active and self.environment.instances and getattr(s,'supersample',False)))):
+            shown.append(texture)
+            return []
+        if not hasattr(self,'resolved'):
+            self.resolved=self.device.texture(28,self.scene.size,RENDER_TARGET)
+            self.resolve_steps={}
+        key=(texture,grade)
+        if key not in self.resolve_steps:
+            source=Path(__file__).with_name('quarry_resolve.hlsl').read_text(encoding='utf8')
+            if grade:source='#define REFERENCE_GRADE\n'+source
+            self.resolve_steps[key]=self.fullscreen(source,[(42,texture),(21,self.scene.depth)],(28,self.resolved),self.scene.size)
+        shown.append(self.resolved)
+        return [self.resolve_steps[key]]
+
     def resize(self):
+        if hasattr(self,'resolved'):
+            self.device.release([self.resolved])
+            del self.resolved,self.resolve_steps
         if self.room:self.room.steps.clear()
         if hasattr(self,'scratch'):
             self.device.release([self.scratch,self.shadow,self.actor_depth])
@@ -226,12 +275,25 @@ class StagePasses(lp.LightPasses):
             t['_Exposure'],*np.column_stack((sh,[*L,0])).ravel()],np.float32).tobytes()
         if self.in_room:
             from .location import Room,room_to_actor
-            if self.room is None:self.room=Room(device,code,chapter)
+            if self.room is None:self.room=Room(device,code,chapter,self.environment.promoted)
             world=room_to_actor(s,0)
             sun=world[:3,:3].T@L
             self.room.update(world.T@vp,world[:3,:3].T@(eye-world[:3,3]),sun,gain*.34,s.local_lights,s.reflections,
                              fo['_Density']*.017 if s.post else 0,world.T@sc if s.shadows else None,np.clip(hue,.48,1.55))
             self.stats.update(self.room.info)
+            self.stats.update(self.environment.stats())
+            if self.capture_mask and self.environment.instances:
+                # Capture only the foreground before resolving the complete depth.
+                original=m._hidden.copy()
+                hidden=original.copy()
+                hidden[self.environment.first:]=True
+                m.hide(hidden)
+                try:
+                    m.begin()
+                    device.pending.extend(m.gbuffer())
+                    device.pending.append(device.copy(self.actor_depth,m.depth))
+                    m.finish()
+                finally:m.hide(original)
         if s.shadows:
             m.camera=shadow
             try:
@@ -246,19 +308,22 @@ class StagePasses(lp.LightPasses):
 
     def extra_steps(self,post):
         form,tex=self.phase_targets(1)[0]
-        key=(post,self.sky)
+        native=bool(self.environment.instances)
+        key=(post,self.sky,native)
         if key not in self.extra:
             cb=self.device.following(('re4-stage',),lambda:self.params)
             reads=[(form,self.scratch)]
             if not post:reads.extend([(21,self.scene.depth),(21,self.shadow),(95,self.sky),self.scene.gbuffer_targets()[1]])
+            source=POST if post else LIGHT
+            if native and not post:source="#define NATIVE_ROOM\n"+source
             self.extra[key]=[self.device.copy(self.scratch,tex),
-                             self.fullscreen(POST if post else LIGHT,reads,(form,tex),self.scene.size,cb)]
+                             self.fullscreen(source,reads,(form,tex),self.scene.size,cb)]
         return self.extra[key]
     def phase_steps(self,number):
         a,b=super().phase_steps(number)
         if self.active and number==1:
             a=a+self.extra_steps(False)
-            if self.capture_mask:
+            if self.capture_mask and not self.environment.instances:
                 a.append(self.device.copy(self.actor_depth,self.scene.depth))
             if self.in_room:
                 form,tex=self.phase_targets(1)[0]

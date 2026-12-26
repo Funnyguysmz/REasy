@@ -59,10 +59,12 @@ def _record(sim,e,i,slots,geometry):
     if blend not in (0,1):return
     settings=opts.get('ShaderSettings',{})
     name='Ribbon' if ribbon else 'Billboard3D'
+    cut=not ribbon and passes(DRAW['cut'],{},m.words)
+    if cut:name+='Cutout'
     lit=settings.get('enableLighting',False)
     if lit:name+='Lighting'
     if not settings.get('depthTest',True):name+='DisableTest'
-    if layer['blend']:name+='TextureBlend'
+    if layer['blend'] and not cut:name+='TextureBlend'
     if settings.get('softParticleDist',0)<=0:name+='NoSoft'
     if e.stepped:m.constant.current(m.instances,m.engine.final(),e.readings.delta)
     tex=DRAW['texture']
@@ -75,6 +77,20 @@ def _record(sim,e,i,slots,geometry):
     for dest,src,n in copies:constant[dest:dest+n]=m.constant.data[src:src+n]
     header=struct.pack('<IIQ',0,len(e.particles),0)+m.headers
     if len(header)!=48 or len(constant)!=size:return
+    vertices=0 if ribbon else 4
+    table=b''
+    if cut:
+        from file_handlers.efx.motion.draws import drawable,cutout_table
+        slots=[slot for slot,_ in drawable(e,DRAW)]
+        if not slots:return
+        vertices=DRAW['vertices']['1']
+        cache=sim.__dict__.setdefault('_re4_cutouts',{})
+        uvs=m.constant.uvs
+        if id(uvs) not in cache:
+            table=cutout_table(uvs)
+            cache[id(uvs)]=(uvs,table if np.isfinite(np.frombuffer(table,'<f4')).all() else b'')
+        table=cache[id(uvs)][1]
+        if not table:return
     alpha=[e.particles[j].alpha for j in slots]
     if ribbon:
         instances,indices,lights=geometry
@@ -87,8 +103,8 @@ def _record(sim,e,i,slots,geometry):
     if not instances:return
     columns=m.vertices(slots,alpha,e.sequence,ribbon)
     pack=PACKS[int(ribbon)]+(ADDITIVE if blend==1 else '')
-    draw=EffectDraw(i,pack,murmur3_hash_ascii(name),0 if ribbon else 4,instances,bytes(constant),
-        columns,header,(('primTex',entry.path),),b'',lights,None,indices=indices,stride=48 if ribbon else 0,sub=16)
+    draw=EffectDraw(i,pack,murmur3_hash_ascii(name),vertices,instances,bytes(constant),
+        columns,header,(('primTex',entry.path),),table,lights,None,indices=indices,stride=48 if ribbon else 0,sub=16)
     sim.fx_stream[-1].append(draw)
     sim.fx_programs[i]=name
 

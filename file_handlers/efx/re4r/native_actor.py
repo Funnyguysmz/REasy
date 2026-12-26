@@ -70,6 +70,10 @@ class NativeActor:
         self.masters=tuple(masters)
         from .native_mesh import register,ParticleScene
         self.batches=register(s,owners,load,catalog,self.parameters,self.overrides) if s.native_fx else []
+        from . import native_cpu
+        self.cpu=native_cpu.register(s,owners,load,catalog) if s.native_fx else []
+        from .native_room import Environment
+        self.environment=Environment(s,owners,load,catalog,self.parameters,self.overrides)
         self.mesh=ParticleScene(owners,load,camera,profile=profile,shader_target=catalog.master_target,hardware=True,
                  phases={phase.key for phase in catalog.phases},pass_file=lambda name,raw:parsed(name,raw).document,
                  captured=view_constants(catalog,profile,load))
@@ -77,6 +81,7 @@ class NativeActor:
         self.source=weakref.ref(s.sim)
         self.native_fx=s.native_fx
         self.frame=StagePasses(self.mesh,pass_file=parsed)
+        self.frame.environment=self.environment
         self.passes=tuple(passes)
         self.gpu_pass=None
         if s.native_fx and s.gpu_layers:
@@ -104,12 +109,15 @@ class NativeActor:
         light=Light(tuple(camera.view[:,:3].T@(key/np.linalg.norm(key))),(4.8*s.exposure,)*3,1.,None,(23,32,43))
         from .native_mesh import select
         select(s,mesh,self.batches,f)
+        from . import native_cpu
+        native_cpu.select(s,mesh,self.cpu,f)
+        self.environment.move(s,mesh)
         self.frame.setup_light(s,camera)
         if s.level:light=self.frame.main_light
         if self.gpu_pass:self.gpu_pass.select(s,f)
         if self.forward:self.forward.select(s,f)
         shown=[]
-        self.frame.drawn(light,lambda tex:shown.append(tex) or [])
+        self.frame.drawn(light,lambda tex:self.frame.resolve(tex,s,shown))
         checks=self.forward.draws.readbacks() if self.forward else []
         if self.gpu_pass:checks.extend(self.gpu_pass.masks.items())
         capture=self.frame.active and self.frame.capture_mask
@@ -148,16 +156,27 @@ def draw_native(s,p,w,h,f,angles):
     if k>1:
         from dataclasses import replace
         camera=replace(camera,size=(k*w,k*h))
+    from .native_room import selected
     a=getattr(assets,'native_actor',None)
+    code=selected(s)
     try:
-        if a is None or a.native_fx!=s.native_fx or (a.native_fx and a.source() is not s.sim) or a.overrides is not getattr(s,'overrides',a.overrides) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
+        if a is None or a.environment.code!=code or a.native_fx!=s.native_fx or (a.native_fx and a.source() is not s.sim) or a.overrides is not getattr(s,'overrides',a.overrides) or a.key!=(d.weapon_id,d.has_weapon,bool(d.target)):
             if a is not None:
                 a.frame.close()
                 a.mesh.close()
                 assets.native_actor=None
             assets.native_actor=a=NativeActor(assets,d,f,camera,s)
         rgba,z=a.render(camera,d,f,focal,s)
-    except PartError as ex:
-        raise ValueError(str(ex.refusals[0][1])) from None
+    except (PartError,RuntimeError,ValueError,OSError) as ex:
+        reason=str(ex.refusals[0][1] if isinstance(ex,PartError) else ex)
+        if not code:raise ValueError(reason) from None
+        # A missing program or unsupported environment permutation should
+        # leave the original atlas preview available for this document.
+        s.__dict__.setdefault('preview_only',{})[code]=reason[:220]
+        s.cpu_submitted.clear()
+        s.mesh_submitted.clear()
+        return draw_native(s,p,w,h,f,angles)
+    if s.level_info.get('room') in getattr(s,'preview_only',{}):
+        s.level_info['fallback_reason']=s.preview_only[s.level_info['room']]
     if s.occlude:s.depth=z if k==1 else z.reshape(h,k,w,k).max((1,3))
     p.drawImage(QRectF(0,0,w,h),QImage(rgba.data,k*w,k*h,4*k*w,QImage.Format_RGBA8888_Premultiplied))

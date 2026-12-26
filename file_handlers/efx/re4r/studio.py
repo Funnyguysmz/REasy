@@ -34,7 +34,7 @@ class Studio(QDialog):
         self.panel=panel
         self.fx=panel.screen
         self.setWindowTitle('RE4R   /   场景与着色器')
-        self.resize(512,555)
+        self.resize(570,670)
         layout=QVBoxLayout(self)
         self.tabs=QTabWidget()
         layout.addWidget(self.tabs)
@@ -82,7 +82,10 @@ class Studio(QDialog):
         if s:
             sim=s.sim
             rows.append(f'F{int(self.panel.state.playback.frame)}    当前帧粒子')
-            for i in sorted(s.fx_submitted|s.mesh_submitted):
+            for i in sorted(s.fx_submitted|s.mesh_submitted|s.cpu_submitted):
+                if i in s.cpu_submitted:
+                    rows.append(f'{i:02}  CPU Mesh · DeferredStatic 已提交')
+                    continue
                 if i in s.mesh_submitted:
                     rows.append(f'{i:02}  GPU Mesh · DeferredStatic 已提交')
                     continue
@@ -98,7 +101,14 @@ class Studio(QDialog):
                 rows.append('\n本模型已构建的 MMTR 程序 · 非逐帧计数')
                 for purpose,name,target,program in sorted(getattr(actor.mesh,'stage_programs',())):
                     rows.append(f'{purpose}  /  {name}  [{target}, {program}]')
-            rows.extend(['','场景表面使用预览着色器。','屏幕 HLSL 已启用' if self.fx.enabled else '屏幕 HLSL 已关闭'])
+            info=getattr(s,'level_info',{})
+            if info.get('room'):
+                rows.append(f"\n环境 MMTR · {info.get('native_instances',0)} / {info['instances']} 实例")
+                rows.extend(f'{name}  ×  {n}' for name,n in info.get('native_masters',{}).items())
+                rows.extend(f'{name}  /  {why}' for name,why in info.get('material_errors',{}).items())
+                rows.append('其余表面使用预览着色器。')
+                if info.get('fallback_reason'):rows.append(info['fallback_reason'])
+            rows.append('屏幕 HLSL 已启用' if self.fx.enabled else '屏幕 HLSL 已关闭')
         content='\n'.join(rows) or '等待预览'
         if content!=self.diagnostics.toPlainText():
             scroll=self.diagnostics.verticalScrollBar()
@@ -116,6 +126,16 @@ class Studio(QDialog):
         for axis,box in zip('XYZ',self.shift):f.addRow('位置偏移 '+axis+'  /  m',box)
         self.spin=number(-360,360,0,5)
         f.addRow('旋转偏移  /  °',self.spin)
+        self.native=QCheckBox('原生环境 MMTR · 优先近景和大型物件')
+        self.native.setChecked(self.panel.native_room)
+        f.addRow(self.native)
+        self.camera_fit=QCheckBox('旧采石场 1101 · 校准镜头')
+        self.camera_fit.setChecked(self.panel.calibrated)
+        f.addRow(self.camera_fit)
+        self.grade=QCheckBox('旧采石场 1101 · 录像参考调色（需后处理）')
+        self.grade.setToolTip('仅在对位镜头下使用。深度分区调色，不执行 RTGI。')
+        self.grade.setChecked(self.panel.reference_grade)
+        f.addRow(self.grade)
         self.solid=QCheckBox('附近 4.5 m 预览网格参与碰撞')
         f.addRow(self.solid)
         self.full=QCheckBox('从 F0 起播放特效，不受动作攻击窗口限制')
@@ -146,6 +166,9 @@ class Studio(QDialog):
             except (ValueError,KeyError,OSError) as exc:
                 self.status.setText(str(exc))
                 return
+        p.native_room=self.native.isChecked()
+        p.calibrated=self.camera_fit.isChecked()
+        p.reference_grade=self.grade.isChecked()
         p.free_efx=self.full.isChecked()
         p.room_choice=code
         p.offset_xyz=tuple(w.value() for w in self.shift)
@@ -324,12 +347,15 @@ class Studio(QDialog):
         if self.watch.isChecked() and self.file:self.reload()
         s=self.panel.cv.scene
         stats=getattr(s,'level_info',{})
-        if self.tabs.currentIndex()==1 and not self.catalog:self.scan()
+        if self.tabs.currentIndex()==1 and s:
+            actor=getattr(s.sim.assets,'native_actor',None)
+            if actor and self.catalog is not actor.parameters:self.scan()
         if self.tabs.currentIndex()==4:self.describe()
         if self.fx.issue:self.status.setText(self.fx.issue)
         if self.panel.cv.problem:self.stats.setText(self.panel.cv.problem[:180])
         elif stats.get('room'):
             self.stats.setText(f"{stats['room']}    {stats['instances']} 实例    {stats['materials']} 表面\n"
+                f"{stats.get('native_instances',0)} 原生环境实例    {len(stats.get('native_masters',{}))} 种 MMTR\n"
                 f"{stats['spots']} 局部灯    {stats['probes']} 探针    "
                 f"{stats['cutouts']} 裁切贴图    {stats['terrain']} 地表层\n"
                 f"{stats['plain']} 纯色表面    {stats['overflow']} 贴图超限    {len(stats['missing'])} 项缺失    {getattr(s.sim,'room_count',0)} 碰撞面")

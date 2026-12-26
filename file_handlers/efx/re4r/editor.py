@@ -132,6 +132,9 @@ class Panel(QWidget):
         self.room_choice='auto'
         self.free_efx=False
         self.supersample=False
+        self.native_room=True
+        self.calibrated=True
+        self.reference_grade=False
         self.room_solid=False
         self.offset_xyz=(0.,0.,0.)
         self.angle_offset=0.
@@ -645,6 +648,9 @@ class Panel(QWidget):
         if not s:return
         s.screen=self.screen
         s.supersample=self.supersample
+        s.native_room=self.native_room
+        s.calibrated=self.calibrated
+        s.reference_grade=self.reference_grade
         s.overrides=self.overrides
         if s.sim.driver:
             s.skinned=self.skin.currentIndex()>0 and s.sim.driver.humanoid
@@ -764,6 +770,21 @@ def attach(ed):
     elif not hasattr(ed.handler,'assets'):
         ed.handler.assets=Assets(path,ed.handler.resolve_resource)
     panel=Panel(ed)
+    # A hidden tab can be shown again. Release per-document devices only on
+    # destruction, including in headless consumers without a running event loop.
+    from weakref import ref
+    assets_ref=ref(ed.handler.assets)
+    screen_ref=ref(panel.screen)
+    def release_stage(*_):
+        screen=screen_ref()
+        if screen is not None:screen.clear()
+        assets=assets_ref()
+        actor=getattr(assets,'native_actor',None)
+        if actor is not None:
+            assets.native_actor=None
+            actor.frame.close()
+            actor.mesh.close()
+    panel.destroyed.connect(release_stage)
     tabs=ed.workbench.upper
     ed.workbench.stage.mount_re4(panel)
     tabs.setTabText(tabs.indexOf(ed.workbench.stage),'Stage  ·  RE4R')

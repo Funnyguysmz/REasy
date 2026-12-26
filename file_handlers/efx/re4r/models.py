@@ -190,6 +190,7 @@ def overlay(scene,p,w,h,frame,project,angles):
     x,y,right,bottom=w,h,0,0
     count=0
     for i,batch in batches.items():
+        if i in getattr(scene,'cpu_submitted',()):continue
         if scene.focus is not None:
             if scene.focus!=i:continue
             batch=batch[:1]

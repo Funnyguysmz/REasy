@@ -3,6 +3,20 @@ from .particles import *
 from . import distortion,rig_view
 from PySide6.QtCore import Qt,QRectF,QPointF,QLineF
 from PySide6.QtGui import QPainter,QImage,QColor,QFont,QRadialGradient,QPen,QFontDatabase
+# Camera-only correction for the paired reference. Columns are frame, zoom,
+# roll in radians and principal-point offsets in the 450 x 254 reference.
+QUARRY_CAMERA=np.array([
+    [41, 0.882778, 0.100963, -10.3949, 3.1134],
+    [46, 0.924512, 0.016705, -13.0673, -7.8693],
+    [51, 0.982015, -0.019571, -8.2307, -9.8363],
+    [56, 1.0364, -0.003282, -4.5029, -12.3241],
+    [60, 1.092415, 0.056004, -14.0999, -11.4722],
+    [64, 1.128761, 0.094177, -7.7668, 9.0274],
+    [68, 1.138475, 0.11466, -3.964, 17.9003],
+    [72, 1.132749, 0.129197, -3.5813, 9.6376],
+    [76, 1.115473, 0.127839, -1.2959, 6.299],
+],float).T
+
 def fonts():
     for file in ('msyh.ttc','msyhbd.ttc','segoeui.ttf','consola.ttf','msgothic.ttc'):
         QFontDatabase.addApplicationFont('C:/Windows/Fonts/'+file)
@@ -77,10 +91,14 @@ class Scene:
         self.hit=None
         self.local_lights=self.reflections=True
         self.level=0
+        self.native_room=False
+        self.calibrated=False
+        self.reference_grade=False
         self.post=self.shadows=True
         self.native_fx=False
         self.fx_errors=[]
         self.mesh_submitted=set()
+        self.cpu_submitted=set()
         self.fx_drawn=set()
         self.fx_submitted=set()
         self.fx_fallback=set()
@@ -297,6 +315,14 @@ class Scene:
             self.center+=up*math.cos(self.pitch)
             self.pivot_x+=up*math.sin(self.pitch)*math.sin(self.yaw)
             self.pivot_z-=up*math.sin(self.pitch)*math.cos(self.yaw)
+            if self.calibrated:
+                keys,*curves=QUARRY_CAMERA
+                zoom,roll,dx,dy=(float(np.interp(tick,keys,c)) for c in curves)
+                weight=max(0.,min(1.,(tick-33)/8,(84-tick)/8))
+                self.zoom*=1+(zoom-1)*weight
+                self.roll+=roll*weight
+                self.dx+=dx*ratio*weight
+                self.dy+=dy*ratio*weight
     def draw(self,p,w,h,frame):
         self.actor_mask=None
         screen=getattr(self,'screen',None)
@@ -349,6 +375,7 @@ class Scene:
         units=self.zoom*min(h,w*0.77)/self.span
         self.depth=None
         self.mesh_submitted=set()
+        self.cpu_submitted=set()
         self.fx_drawn=set()
         self.fx_submitted=set()
         self.fx_fallback=set()
