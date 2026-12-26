@@ -117,7 +117,7 @@ def _parse_offset_payload(
             count=_ICOSAHEDRAL_TERM_COUNT,
             offset=absolute,
         )
-    terms_rgb = _decode_packed_probe_words(words)
+    terms_rgb = _decode_packed_probe_words(words, separate_channels=version == 6)
     if range_compression_ev:
         # Match the runtime decoding scale: each EV stop is a power of two.
         terms_rgb = np.ldexp(terms_rgb, range_compression_ev)
@@ -129,12 +129,17 @@ def _parse_offset_payload(
     )
 
 
-def _decode_packed_probe_words(words: np.ndarray) -> np.ndarray:
+def _decode_packed_probe_words(words: np.ndarray, *, separate_channels=False) -> np.ndarray:
     packed = np.asarray(words, dtype=np.uint32)
     half_bits = np.empty((*packed.shape, 3), dtype=np.uint16)
     half_bits[..., 0] = ((packed << 4) & 0x7FFF).astype(np.uint16)
     half_bits[..., 1] = ((packed >> 7) & 0x7FFF).astype(np.uint16)
     half_bits[..., 2] = ((packed >> 17) & 0x7FFF).astype(np.uint16)
+    if separate_channels:
+        # In v6 the low mantissa bits of G and B belong to the preceding
+        # channel, not to these half floats.
+        half_bits[..., 1] &= 0x7FF0
+        half_bits[..., 2] &= 0x7FE0
     return half_bits.view(np.float16).astype(np.float32)
 
 
