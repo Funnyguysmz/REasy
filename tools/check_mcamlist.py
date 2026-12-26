@@ -1,4 +1,5 @@
 """Synthetic, dependency-free regression tests for the camera-list reader."""
+from dataclasses import replace
 import math
 from pathlib import Path
 import struct
@@ -6,7 +7,10 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from file_handlers.mcamlist import McamlistError, UnsupportedMcamlistError, decode_mcamlist
+from file_handlers.mcamlist import (
+    McamlistError, UnsupportedMcamlistError, decode_mcamlist,
+    decode_mcamlist_tracks, encode_mcamlist, read_mcamlist_channels,
+)
 
 
 def fixture():
@@ -33,7 +37,74 @@ def fixture():
     return data
 
 
+def bank():
+    # Two anonymous cuts with u8 keys and one constant lens.
+    blob = bytearray(80)
+    struct.pack_into("<I4s", blob, 0, 22, b"clst")
+    struct.pack_into("<Q", blob, 16, 64)
+    struct.pack_into("<I", blob, 48, 2)
+    for i in range(2):
+        struct.pack_into("<Q", blob, 64 + i * 8, len(blob))
+        body = bytearray(240)
+        struct.pack_into("<I4s", body, 0, 12, b"mcam")
+        struct.pack_into("<QQ", body, 16, 72, 188)
+        struct.pack_into("<Hf", body, 58, 30, 1.)
+        struct.pack_into("<HHII", body, 72, 0, 0xFF03, 0, 84)
+        struct.pack_into("<5I", body, 84, 0x2000F2, 2, 124, 128, 0)
+        struct.pack_into("<5I", body, 104, 0x200112, 2, 152, 156, 0)
+        body[125] = body[153] = 1
+        struct.pack_into("<8f", body, 156, 0, 0, 0, 1, 0, 0, 0, 1)
+        struct.pack_into("<HHII", body, 188, 1, 0xFF01, 1, 200)
+        struct.pack_into("<5I", body, 200, 0x2000F2, 1, 0, 220, 0)
+        struct.pack_into("<3f", body, 220, 1, 0, 0)
+        blob.extend(body)
+    struct.pack_into("<Q", blob, 24, len(blob))
+    blob.extend(bytes(144))
+    struct.pack_into("<I", blob, len(blob) - 64, 1)
+    return blob
+
+
 class CameraTests(unittest.TestCase):
+    def test_edit(self):
+        data = fixture()
+        track = decode_mcamlist(data)
+        self.assertEqual(encode_mcamlist(data, track), data)
+        edit = replace(track, fps=60, frames=tuple(replace(f, fov_rad=1.) for f in track.frames))
+        self.assertEqual(decode_mcamlist(encode_mcamlist(data, edit)), edit)
+        self.assertEqual(data, fixture())
+
+    def test_bank(self):
+        data = bank()
+        keys = read_mcamlist_channels(data)
+        self.assertEqual(len(keys), 2)
+        self.assertEqual(keys[1].fov_rad, ((0, 1.),))
+        self.assertEqual(keys[0].positions[1][0], 1)
+        with self.assertRaises(UnsupportedMcamlistError):
+            decode_mcamlist_tracks(data)
+        t = decode_mcamlist(fixture())
+        tracks = (t, replace(t, frames=t.frames[:1]))
+        encoded = encode_mcamlist(data, tracks)
+        self.assertEqual(decode_mcamlist_tracks(encoded), tracks)
+        self.assertEqual(encode_mcamlist(encoded, tracks), encoded)
+        self.assertEqual(decode_mcamlist(encode_mcamlist(data, t)), t)
+        with self.assertRaises(UnsupportedMcamlistError):
+            decode_mcamlist(encoded)
+        self.assertEqual(data, bank())
+
+    def test_bad_bank(self):
+        t = decode_mcamlist(fixture())
+        for offset, value in [(88, 80), (320, 13), (320 + 125, 0), (320 + 171, 0), (-64, 2)]:
+            data = bank()
+            data[offset] = value
+            with self.assertRaises(McamlistError):
+                encode_mcamlist(data, t)
+        with self.assertRaises(McamlistError):
+            read_mcamlist_channels(bank()[:-1])
+        for tracks in [(), (t, t, t), replace(t, frames=t.frames[1:]),
+                       replace(t, frames=(replace(t.frames[0], fov_rad=math.nan),))]:
+            with self.assertRaises(McamlistError):
+                encode_mcamlist(bank(), tracks)
+
     def test_decode(self):
         buf = fixture()
         original = bytes(buf)
