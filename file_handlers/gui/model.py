@@ -71,6 +71,7 @@ class GuiObject:
     special_data: GuiSpecialData = None
     name_at: int = 0
     baselines: dict[str, int] = field(default_factory=dict)
+    lookup: bytes = bytes(16)  # Opaque per-object field in GUIR 540034.
 
     def property(self, name: str) -> GuiProperty | None:
         return next((item for item in self.properties if item.name == name), None)
@@ -154,6 +155,7 @@ class GuiDocument:
     parameter_references: list[GuiParameterReference] = field(default_factory=list)
     parameter_overrides: list[GuiParameterOverride] = field(default_factory=list)
     assets: list[str] = field(default_factory=list)
+    _lookup_source: bytes | None = field(default=None, repr=False, compare=False)
 
     def symbol(self, guid: uuid.UUID) -> GuiSymbol | None:
         return next((item for item in self.symbols if item.guid == guid), None)

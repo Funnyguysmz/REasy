@@ -22,7 +22,9 @@ class GuiHandler(DocumentHandler):
     @classmethod
     def can_handle(cls, data: bytes) -> bool:
         try:
-            gui_layout(gui_version(data))
+            # Codec support is independent of the runtime authoring catalog.
+            if gui_layout(gui_version(data)).version == 540034:
+                return False
         except GuiFormatError:
             return False
         return True

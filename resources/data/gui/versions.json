@@ -2,6 +2,7 @@
  "format": 1,
  "versions": {
   "270020": {"layout": "v270020", "games": ["DMC5", "RE2"], "runtime": "DMC5"},
-  "530035": {"layout": "v530035", "games": ["SF6"], "runtime": "SF6"}
+  "530035": {"layout": "v530035", "games": ["SF6"], "runtime": "SF6"},
+  "540034": {"layout": "v540034", "games": ["RE4"], "runtime": "RE4"}
  }
 }

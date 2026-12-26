@@ -44,7 +44,21 @@ def gui_version(data: bytes) -> int:
 
 def parse_gui(data: bytes, source: str = "<bytes>") -> GuiDocument:
     try:
-        return _Reader(bytes(data)).document(source)
+        reader = _Reader(bytes(data))
+        gui = reader.document(source)
+        if gui.version == 540034:
+            # Do not accept unmodelled sections that would disappear on save.
+            from .serializer import serialize_gui
+            from .errors import GuiWriteError
+            try:
+                rebuilt = serialize_gui(gui)
+            except GuiWriteError as exc:
+                raise GuiFormatError(str(exc)) from exc
+            if any(any(obj.lookup) for obj in gui.objects):
+                gui._lookup_source = reader.data
+            if rebuilt != reader.data:
+                raise GuiFormatError("unsupported layout or trailing data in GUIR 540034")
+        return gui
     except (GuiFormatError, ClipFormatError) as exc:
         raise GuiFormatError(f"{source}: {exc}") from exc
 
@@ -69,6 +83,15 @@ class _Reader:
 
     def document(self, source: str) -> GuiDocument:
         header = self.layout.header.decode(self.data, 0)
+        if self.layout.version == 540034:
+            fields = ("root", "metadata", "bindings", "parameters", "imports", "assets")
+            offsets = [header[key] for key in fields]
+            if (offsets[0] != self.layout.header.size or offsets[-1] > len(self.data) - 8
+                    or any(a >= b for a, b in zip(offsets, offsets[1:]))
+                    or header["bindings"] - header["metadata"] != self.records["list"].size):
+                raise GuiFormatError("invalid GUIR 540034 section bounds")
+            if self.records["list"].decode(self.data, header["metadata"])["count"]:
+                raise GuiFormatError("nonempty GUIR metadata is not supported")
         root = self.records["root"].decode(self.data, header["root"])
         symbols_at = header["root"] + self.records["root"].size
         symbol_offsets = self.pointers(symbols_at, root["count"])
@@ -170,6 +193,7 @@ class _Reader:
         record = self.read("object", offset)
         obj = self.objects[offset] = GuiObject(uuid.UUID(bytes_le=record["guid"]),
                                                uuid.UUID(bytes_le=record["prototype"]), record["name"], record["type"])
+        obj.lookup = record.get("lookup", bytes(16))
         name, ordered = self.layout.name_property[0], "order" in record
         properties = self.properties(record["properties"], record["order"] if ordered else None)
         defaults = self.properties(record["defaults"], 0 if ordered else None)

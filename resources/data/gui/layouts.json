@@ -164,6 +164,41 @@
    "empty_state_length": "-inf",
    "empty_track_span": ["0", "-1"],
    "state_flags": ["PlayState", 1, 256]
+  },
+  "v540034": {
+   "extends": "v530035",
+   "header": {
+    "size": 56,
+    "fields": [
+     [0, "u32", "version"],
+     {"at": 4, "type": "u32", "const": 1380537671, "what": "magic"},
+     [8, "u64", "root"],
+     [16, "u64", "metadata"],
+     [24, "u64", "bindings"],
+     [32, "u64", "parameters"],
+     [40, "u64", "imports"],
+     [48, "u64", "assets"]
+    ]
+   },
+   "records": {
+    "object": {
+     "size": 112,
+     "fields": [
+      [0, "guid", "guid"],
+      [16, "guid", "prototype"],
+      [32, "guid", "lookup"],
+      [48, "c16", "name"],
+      [56, "c8", "type"],
+      [64, "u64", "properties"],
+      [72, "u64", "order"],
+      [80, "u64", "defaults"],
+      {"at": 88, "type": "u64", "zero": "rows"},
+      [96, "u64", "special"],
+      [104, "u64", "flags"]
+     ]
+    }
+   },
+   "stream_end": "metadata"
   }
  }
 }

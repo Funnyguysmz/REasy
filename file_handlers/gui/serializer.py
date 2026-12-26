@@ -37,7 +37,10 @@ def serialize_gui(document: GuiDocument) -> bytes:
     except ValueError as exc:
         raise GuiWriteError(str(exc)) from exc
     try:
-        return _Writer(layout).build(document)
+        result = _Writer(layout).build(document)
+        if document._lookup_source is not None and result != document._lookup_source:
+            raise GuiWriteError("GUIR with opaque lookup data can only be re-emitted unchanged")
+        return result
     except GuiFormatError as exc:
         raise GuiWriteError(str(exc)) from exc
 
@@ -178,8 +181,13 @@ class _Writer:
             self.put("pointer", offset + index * size, {"at": target})
 
     def object(self, obj: GuiObject, properties: list[Stored], defaults: list[Stored], masks: dict[str, int]) -> int:
+        if not isinstance(obj.lookup, bytes) or len(obj.lookup) != 16:
+            raise GuiWriteError("GUI object lookup must contain exactly 16 bytes")
+        if any(obj.lookup) and "lookup" not in self.records["object"].offsets:
+            raise GuiWriteError("target layout cannot preserve the object lookup")
         offset = self.reserve(self.records["object"].size)
         self.put("object", offset, {"guid": obj.instance_guid.bytes_le, "prototype": obj.prototype_guid.bytes_le,
+                                    "lookup": obj.lookup,
                                     "name": obj.name, "type": obj.type_name, "properties": 0, "order": 0,
                                     "defaults": 0, "special": 0,
                                     "flags": state_flags(self.layout.state_flags, obj, masks)})
